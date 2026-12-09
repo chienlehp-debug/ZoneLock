@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*$py.class
+build/
+dist/
+installer_output/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.spec.bak
+*.log
+*.tmp
+data/

@@ -1,0 +1,284 @@
+from dataclasses import dataclass
+import json
+import os
+import tempfile
+from typing import Any, Dict, List, Optional, Sequence, Set
+
+import layout_engine
+import win32_api
+
+
+@dataclass
+class PresetSlotRule:
+    slot_index: int
+    process_name: str
+    exe_path: str
+    title_hint: str
+    read_only: bool = False
+    monitor_device: str = ""
+
+
+@dataclass
+class WorkspacePreset:
+    name: str
+    monitor_device: str
+    gap: int
+    tree: layout_engine.LayoutNode
+    slots: List[PresetSlotRule]
+    monitor_trees: Optional[Dict[str, layout_engine.LayoutNode]] = None
+    free_move_processes: Optional[List[str]] = None
+
+
+def normalize_process_name(name: str) -> str:
+    """Chuẩn hóa tên tiến trình (.exe) về chữ thường; trả về chuỗi rỗng nếu không hợp lệ."""
+    cleaned = str(name or "").strip().lower()
+    if not cleaned or cleaned == "unknown":
+        return ""
+    return cleaned
+
+
+def sanitize_free_move_processes(raw: Any) -> List[str]:
+    """Lọc, chuẩn hóa và sắp xếp danh sách tên phần mềm được phép di chuyển tự do."""
+    if not isinstance(raw, (list, tuple, set)):
+        return []
+    seen: Set[str] = set()
+    for item in raw:
+        norm = normalize_process_name(str(item))
+        if norm:
+            seen.add(norm)
+    return sorted(seen)
+
+
+def get_presets_file_path() -> str:
+    appdata = os.environ.get("APPDATA")
+    base_dir = (
+        os.path.join(appdata, "ZoneLock")
+        if appdata
+        else os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+    )
+    os.makedirs(base_dir, exist_ok=True)
+    return os.path.join(base_dir, "presets.json")
+
+
+def serialize_tree(node: layout_engine.LayoutNode) -> Dict[str, Any]:
+    if isinstance(node, layout_engine.LeafNode):
+        return {"type": "leaf", "slot_index": node.slot_index}
+    return {
+        "type": "split",
+        "orientation": node.orientation,
+        "weights": list(node.weights),
+        "children": [serialize_tree(c) for c in node.children],
+    }
+
+
+def deserialize_tree(data: Dict[str, Any]) -> layout_engine.LayoutNode:
+    if data.get("type") == "leaf":
+        return layout_engine.LeafNode(int(data["slot_index"]))
+    orientation = str(data["orientation"])
+    if orientation not in ("H", "V"):
+        raise ValueError(f"Invalid orientation: {orientation}")
+    children = [deserialize_tree(c) for c in data["children"]]
+    if not children:
+        raise ValueError("SplitNode must have at least one child")
+    weights = [float(w) for w in data["weights"]]
+    if len(weights) != len(children):
+        weights = [1.0 / len(children)] * len(children)
+    return layout_engine.SplitNode(
+        orientation=orientation,
+        weights=weights,
+        children=children,
+    )
+
+
+def _atomic_write_json(path: str, payload: Dict[str, Any]) -> bool:
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, exist_ok=True)
+    tmp_path: Optional[str] = None
+    try:
+        fd, tmp_path = tempfile.mkstemp(prefix=".zonelock_", suffix=".tmp", dir=directory)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, path)
+        tmp_path = None
+        return True
+    except Exception:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        return False
+
+
+def load_all_presets() -> List[WorkspacePreset]:
+    path = get_presets_file_path()
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except Exception:
+        return []
+
+    results: List[WorkspacePreset] = []
+    for item in raw.get("presets", []):
+        try:
+            tree = deserialize_tree(item["tree"])
+            slots = [
+                PresetSlotRule(
+                    slot_index=int(s["slot_index"]),
+                    process_name=str(s.get("process_name", "")),
+                    exe_path=str(s.get("exe_path", "")),
+                    title_hint=str(s.get("title_hint", "")),
+                    read_only=bool(s.get("read_only", False)),
+                    monitor_device=str(s.get("monitor_device", "")),
+                )
+                for s in item.get("slots", [])
+            ]
+            raw_mt = item.get("monitor_trees")
+            mon_trees = (
+                {str(k): deserialize_tree(v) for k, v in raw_mt.items()}
+                if isinstance(raw_mt, dict)
+                else None
+            )
+            raw_fm = item.get("free_move_processes")
+            free_move = sanitize_free_move_processes(raw_fm) if raw_fm is not None else None
+            results.append(
+                WorkspacePreset(
+                    name=str(item["name"]),
+                    monitor_device=str(item.get("monitor_device", "")),
+                    gap=max(0, min(32, int(item.get("gap", 0)))),
+                    tree=tree,
+                    slots=slots,
+                    monitor_trees=mon_trees,
+                    free_move_processes=free_move,
+                )
+            )
+        except Exception:
+            continue
+    return results
+
+
+def save_all_presets(presets: Sequence[WorkspacePreset]) -> bool:
+    path = get_presets_file_path()
+    payload = {
+        "version": 2,
+        "presets": [
+            {
+                "name": p.name,
+                "monitor_device": p.monitor_device,
+                "gap": p.gap,
+                "tree": serialize_tree(p.tree),
+                "monitor_trees": (
+                    {k: serialize_tree(v) for k, v in p.monitor_trees.items()}
+                    if p.monitor_trees
+                    else None
+                ),
+                "free_move_processes": (
+                    sanitize_free_move_processes(p.free_move_processes)
+                    if p.free_move_processes is not None
+                    else None
+                ),
+                "slots": [
+                    {
+                        "slot_index": s.slot_index,
+                        "process_name": s.process_name,
+                        "exe_path": s.exe_path,
+                        "title_hint": s.title_hint,
+                        "read_only": s.read_only,
+                        "monitor_device": s.monitor_device,
+                    }
+                    for s in p.slots
+                ],
+            }
+            for p in presets
+        ],
+    }
+    return _atomic_write_json(path, payload)
+
+
+def upsert_preset(preset: WorkspacePreset) -> List[WorkspacePreset]:
+    presets = load_all_presets()
+    replaced = False
+    for i, p in enumerate(presets):
+        if p.name.lower() == preset.name.lower():
+            presets[i] = preset
+            replaced = True
+            break
+    if not replaced:
+        presets.append(preset)
+    save_all_presets(presets)
+    return presets
+
+
+def delete_preset(name: str) -> List[WorkspacePreset]:
+    presets = [p for p in load_all_presets() if p.name.lower() != name.lower()]
+    save_all_presets(presets)
+    return presets
+
+
+def match_windows_to_preset(
+    preset: WorkspacePreset, open_windows: List[win32_api.WindowInfo]
+) -> Dict[int, Optional[win32_api.WindowInfo]]:
+    """
+    Khớp các cửa sổ đang mở vào từng ô của Preset (không dùng trùng 1 HWND cho 2 ô).
+    Ưu tiên: (1) Khớp cả process_name + title_hint, (2) Khớp process_name.
+    """
+    used_hwnds: Set[int] = set()
+    matched: Dict[int, Optional[win32_api.WindowInfo]] = {}
+
+    # Lượt 1: Khớp chính xác process + một phần tiêu đề
+    for rule in preset.slots:
+        proc_l = rule.process_name.lower()
+        hint_l = rule.title_hint.lower().strip()
+        if not hint_l:
+            continue
+        for w in open_windows:
+            if w.hwnd in used_hwnds:
+                continue
+            if w.process_name.lower() == proc_l and hint_l in w.title.lower():
+                matched[rule.slot_index] = w
+                used_hwnds.add(w.hwnd)
+                break
+
+    # Lượt 2: Khớp theo process_name cho các ô còn lại
+    for rule in preset.slots:
+        if rule.slot_index in matched:
+            continue
+        proc_l = rule.process_name.lower()
+        found: Optional[win32_api.WindowInfo] = None
+        for w in open_windows:
+            if w.hwnd in used_hwnds:
+                continue
+            if w.process_name.lower() == proc_l:
+                found = w
+                used_hwnds.add(w.hwnd)
+                break
+        matched[rule.slot_index] = found
+
+    return matched
+
+
+def get_last_session_file_path() -> str:
+    """Đường dẫn lưu phiên làm việc gần nhất (%APPDATA%\\ZoneLock\\last_session.json)."""
+    return os.path.join(os.path.dirname(get_presets_file_path()), "last_session.json")
+
+
+def save_last_session(payload: Dict[str, Any]) -> None:
+    """Lưu trạng thái màn hình, bố cục, khiên và danh sách app của phiên cuối."""
+    _atomic_write_json(get_last_session_file_path(), payload)
+
+
+def load_last_session() -> Optional[Dict[str, Any]]:
+    """Đọc dữ liệu phiên làm việc gần nhất nếu tồn tại và hợp lệ."""
+    path = get_last_session_file_path()
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    return None

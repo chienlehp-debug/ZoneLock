@@ -1,0 +1,12 @@
+[project]
+name = "zonelock"
+version = "3.0.0"
+description = "Windows multi-monitor window zoning, free-move exemption, and read-only shield utility"
+requires-python = ">=3.10"
+dependencies = [
+    "Pillow>=10.0.0",
+]
+
+[tool.pyrefly]
+search-path = ["."]
+python-version = "3.12"
