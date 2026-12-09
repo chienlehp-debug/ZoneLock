@@ -4,6 +4,9 @@
 #ifndef SourceDir
   #define SourceDir "dist\ZoneLock"
 #endif
+#ifndef OutputDirPath
+  #define OutputDirPath "..\Setup\App\ZoneLock"
+#endif
 
 [Setup]
 AppId={{7B4E2D91-8A4C-4F6E-9B12-5D3A8C1E9042}
@@ -12,7 +15,7 @@ AppVersion={#MyAppVersion}
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
-OutputDir=installer_output
+OutputDir={#OutputDirPath}
 OutputBaseFilename=ZoneLock_Setup_v{#MyAppVersion}
 Compression=lzma2/max
 SolidCompression=yes
