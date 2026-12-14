@@ -89,7 +89,9 @@ class TrayMenuState:
     monitor_shields: Tuple[TrayShieldMonitorItem, ...] = ()
     slot_shields: Tuple[TrayShieldSlotItem, ...] = ()
     free_move_processes: Tuple[str, ...] = ()
+    free_move_hwnds: Tuple[int, ...] = ()
     locked_processes: Tuple[str, ...] = ()
+    locked_hwnds: Tuple[int, ...] = ()
     preset_names: Tuple[str, ...] = ()
 
 
@@ -311,6 +313,93 @@ def build_free_move_menu_entries(
     return [(proc_l, label, is_free) for _, _, proc_l, label, is_free in entries]
 
 
+def build_free_move_window_entries(
+    state: TrayMenuState,
+    live_windows: List[win32_api.WindowInfo],
+) -> List[Tuple[str, Any, str, bool]]:
+    """
+    Tổng hợp danh sách từng cửa sổ cho submenu 'Di chuyển tự do':
+    Trả về danh sách (action, target, label, is_free) để chọn riêng từng cửa sổ
+    kể cả khi một phần mềm có nhiều cửa sổ đang mở.
+    """
+    free_proc_set = {p.lower() for p in state.free_move_processes if p}
+    free_hwnd_set = {int(h) for h in state.free_move_hwnds if h}
+    locked_proc_set = {p.lower() for p in state.locked_processes if p}
+    locked_hwnd_set = {int(h) for h in state.locked_hwnds if h}
+
+    proc_counts: Dict[str, int] = {}
+    valid_wins: List[win32_api.WindowInfo] = []
+    for w in live_windows:
+        proc_raw = (w.process_name or "").strip()
+        proc_l = proc_raw.lower()
+        if not proc_l or proc_l == "unknown":
+            continue
+        valid_wins.append(w)
+        proc_counts[proc_l] = proc_counts.get(proc_l, 0) + 1
+
+    open_procs: Set[str] = set()
+    entries: List[Tuple[int, str, str, int, str, Any, str, bool]] = []
+    for w in valid_wins:
+        proc_raw = (w.process_name or "").strip()
+        proc_l = proc_raw.lower()
+        open_procs.add(proc_l)
+        is_free = (w.hwnd in free_hwnd_set) or (proc_l in free_proc_set)
+        is_locked = (
+            (w.hwnd in locked_hwnd_set)
+            if locked_hwnd_set
+            else (proc_l in locked_proc_set)
+        )
+
+        title_clean = (w.title or "").strip().replace("\r", " ").replace("\n", " ")
+        short_title = title_clean[:34] + ("…" if len(title_clean) > 34 else "")
+        if proc_counts.get(proc_l, 0) > 1 and short_title:
+            display = f"{proc_raw} — {short_title}"
+        elif short_title and short_title.lower() != proc_l:
+            display = f"{proc_raw} ({short_title})"
+        else:
+            display = proc_raw
+
+        if is_free:
+            suffix = "  [Tự do]"
+            group = 0
+        elif is_locked:
+            suffix = "  [Đang khóa]"
+            group = 1
+        else:
+            suffix = ""
+            group = 2
+
+        entries.append(
+            (
+                group,
+                proc_l,
+                title_clean.lower(),
+                w.hwnd,
+                "TOGGLE_FREE_MOVE_HWND",
+                w.hwnd,
+                f"{display}{suffix}",
+                is_free,
+            )
+        )
+
+    for proc_l in sorted(free_proc_set - open_procs):
+        entries.append(
+            (
+                0,
+                proc_l,
+                "",
+                0,
+                "TOGGLE_FREE_MOVE",
+                proc_l,
+                f"{proc_l}  [Tự do • chưa mở]",
+                True,
+            )
+        )
+
+    entries.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+    return [(act, arg, label, is_free) for _, _, _, _, act, arg, label, is_free in entries]
+
+
 def format_tray_tooltip(state: TrayMenuState) -> str:
     if state.is_locked:
         tip = f"{APP_NAME} v{APP_VERSION} — Đang khóa {state.active_slot_count} ô (Chuột phải để điều khiển)"
@@ -343,6 +432,7 @@ class SystemTrayController:
         on_toggle_slot_shield: Optional[Callable[[int], Any]] = None,
         on_clear_all_shields: Optional[Callable[[], Any]] = None,
         on_toggle_free_move: Optional[Callable[[str], Any]] = None,
+        on_toggle_free_move_hwnd: Optional[Callable[[int], Any]] = None,
         on_clear_all_free_move: Optional[Callable[[], Any]] = None,
         on_load_preset: Optional[Callable[[str], Any]] = None,
     ) -> None:
@@ -370,6 +460,8 @@ class SystemTrayController:
             self.callbacks["CLEAR_SHIELDS"] = on_clear_all_shields
         if on_toggle_free_move is not None:
             self.callbacks["TOGGLE_FREE_MOVE"] = on_toggle_free_move
+        if on_toggle_free_move_hwnd is not None:
+            self.callbacks["TOGGLE_FREE_MOVE_HWND"] = on_toggle_free_move_hwnd
         if on_clear_all_free_move is not None:
             self.callbacks["CLEAR_FREE_MOVE"] = on_clear_all_free_move
         if on_load_preset is not None:
@@ -585,26 +677,33 @@ class SystemTrayController:
                     )
                 _attach_sub(hmenu, sub_shield, "🛡 Khiên chỉ xem")
 
-            # --- 5. Submenu App di chuyển tự do ---
+            # --- 5. Submenu Cửa sổ / App di chuyển tự do ---
             sub_free = _create_sub()
             if sub_free:
                 try:
                     live_wins = win32_api.scan_open_windows(exclude_pid=os.getpid())
                 except Exception:
                     live_wins = []
-                fm_entries = build_free_move_menu_entries(state, live_wins)
+                fm_entries = build_free_move_window_entries(state, live_wins)
+                checked_cnt = sum(1 for _, _, _, is_free in fm_entries if is_free)
+                has_free_rules = bool(
+                    state.free_move_processes or state.free_move_hwnds or checked_cnt > 0
+                )
                 if fm_entries:
-                    for proc_l, label, is_free in fm_entries:
+                    for action, arg, label, is_free in fm_entries:
                         flags = MF_STRING | (MF_CHECKED if is_free else 0)
-                        cid = _alloc_cmd("TOGGLE_FREE_MOVE", proc_l)
+                        cid = _alloc_cmd(action, arg)
                         user32.AppendMenuW(sub_free, flags, cid, label)
-                    if state.free_move_processes:
+                    if has_free_rules:
                         user32.AppendMenuW(sub_free, MF_SEPARATOR, 0, None)
+                        clear_cnt = checked_cnt or (
+                            len(state.free_move_hwnds) + len(state.free_move_processes)
+                        )
                         user32.AppendMenuW(
                             sub_free,
                             MF_STRING,
                             CMD_CLEAR_FREE_MOVE,
-                            f"↺ Bỏ tự do tất cả ({len(state.free_move_processes)} app)",
+                            f"↺ Bỏ tự do tất cả ({clear_cnt})",
                         )
                 else:
                     user32.AppendMenuW(
@@ -613,10 +712,13 @@ class SystemTrayController:
                         0,
                         "(Không tìm thấy cửa sổ nào đang mở)",
                     )
+                badge_cnt = checked_cnt or (
+                    len(state.free_move_hwnds) + len(state.free_move_processes)
+                )
                 free_title = (
-                    f"🕊 App di chuyển tự do ({len(state.free_move_processes)})"
-                    if state.free_move_processes
-                    else "🕊 App di chuyển tự do"
+                    f"🕊 Di chuyển tự do ({badge_cnt})"
+                    if badge_cnt > 0
+                    else "🕊 Di chuyển tự do"
                 )
                 _attach_sub(hmenu, sub_free, free_title)
 

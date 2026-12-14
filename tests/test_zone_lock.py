@@ -1796,6 +1796,176 @@ class TestFreeMoveTrayAndV3Upgrades(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_per_window_free_move_multi_window_app_and_session_roundtrip(self) -> None:
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            mon1 = win32_api.MonitorInfo(
+                1, 1, "DISPLAY1",
+                win32_api.Rect(0, 0, 1920, 1080),
+                win32_api.Rect(0, 0, 1920, 1040),
+                True, 100,
+            )
+            w_ch1 = win32_api.WindowInfo(811, 10, "chrome.exe", "", "Gmail - Google Chrome", "Cls", False)
+            w_ch2 = win32_api.WindowInfo(812, 10, "chrome.exe", "", "YouTube - Google Chrome", "Cls", False)
+            w_code = win32_api.WindowInfo(813, 11, "Code.exe", "", "main.py - VS Code", "Cls", False)
+            saved_payloads = []
+
+            with mock.patch.object(win32_api, "enumerate_monitors", return_value=[mon1]), \
+                 mock.patch.object(win32_api, "scan_open_windows", return_value=[w_ch1, w_ch2, w_code]), \
+                 mock.patch.object(presets, "load_all_presets", return_value=[]), \
+                 mock.patch.object(presets, "load_last_session", return_value=None), \
+                 mock.patch.object(presets, "save_last_session", side_effect=lambda p: saved_payloads.append(p)), \
+                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False: win32_api.MoveResult(h, True, actual_rect=r)), \
+                 mock.patch.object(win32_api, "batch_move_windows_quick", side_effect=lambda items, border_cache=None: {h: win32_api.MoveResult(h, True, actual_rect=r) for h, r in items}), \
+                 mock.patch.object(win32_api, "bring_windows_forward"), \
+                 mock.patch.object(win32_api, "is_window_alive", return_value=True), \
+                 mock.patch.object(win32_api, "is_window_minimized", return_value=False), \
+                 mock.patch.object(win32_api, "is_window_effectively_visible", return_value=True), \
+                 mock.patch.object(win32_api, "is_window_maximized", return_value=False), \
+                 mock.patch.object(win32_api, "get_extended_frame_rect", return_value=win32_api.Rect(0, 0, 960, 1040)):
+                app = None
+                try:
+                    app = main_mod.ZoneLockApp(root, start_minimized=True)
+
+                    # Bật Tự do chỉ cho cửa sổ Chrome 811 (Gmail) -> 812 (YouTube) KHÔNG bị ảnh hưởng
+                    self.assertTrue(app.toggle_free_move_hwnd(811))
+                    self.assertIn(811, app.free_move_hwnds)
+                    self.assertNotIn("chrome.exe", app.free_move_processes)
+                    self.assertTrue(app._is_window_free_move(811, "chrome.exe"))
+                    self.assertFalse(app._is_window_free_move(812, "chrome.exe"))
+
+                    # Chọn hết chỉ chọn 812 và 813, bỏ qua 811
+                    app.select_all_visible()
+                    self.assertEqual(set(app.selected_hwnds), {812, 813})
+
+                    # Khóa cứng 2 ô (812, 813), sau đó bật Tự do thêm không làm 811 bị kéo vào lưới
+                    app.apply_tiling(lock=True)
+                    self.assertEqual(set(app.lock_manager.get_locked_hwnds()), {812, 813})
+                    self.assertIn(811, app.lock_manager.get_ignored_hwnds())
+
+                    # Tắt Tự do cho 811 khi đang khóa -> tự động nhận lại 811 vào lưới (thành 3 ô)
+                    self.assertFalse(app.toggle_free_move_hwnd(811))
+                    self.assertEqual(set(app.lock_manager.get_locked_hwnds()), {811, 812, 813})
+
+                    # Nếu bật Tự do cả app (chrome.exe) rồi tắt riêng 811 -> 812 vẫn phải giữ Tự do!
+                    self.assertTrue(app.toggle_free_move_process("chrome.exe"))
+                    self.assertEqual(set(app.lock_manager.get_locked_hwnds()), {813})
+                    self.assertFalse(app.toggle_free_move_hwnd(811))
+                    self.assertNotIn("chrome.exe", app.free_move_processes)
+                    self.assertIn(812, app.free_move_hwnds)
+                    self.assertEqual(set(app.lock_manager.get_locked_hwnds()), {811, 813})
+
+                    # Tray state & menu entries tách riêng 2 cửa sổ Chrome
+                    tray_entries = tray_icon.build_free_move_window_entries(
+                        app.tray._state, [w_ch1, w_ch2, w_code]
+                    )
+                    chrome_entries = [e for e in tray_entries if "chrome.exe" in e[2].lower()]
+                    self.assertEqual(len(chrome_entries), 2)
+                    self.assertEqual({e[1] for e in chrome_entries}, {811, 812})
+                    self.assertTrue(any(e[1] == 812 and e[3] for e in chrome_entries))
+                    self.assertTrue(any(e[1] == 811 and not e[3] for e in chrome_entries))
+
+                    # Payload session cuối phải lưu riêng free_move_windows cho 812
+                    last_saved = saved_payloads[-1]
+                    self.assertEqual(last_saved["free_move_processes"], [])
+                    self.assertEqual([x["hwnd"] for x in last_saved["free_move_windows"]], [812])
+                finally:
+                    self._cleanup_app(app)
+
+            # Khôi phục phiên mới với HWND thay đổi (812 -> 912 theo tiêu đề) -> chỉ 912 tự do!
+            w_ch1_new = win32_api.WindowInfo(911, 20, "chrome.exe", "", "Gmail - Google Chrome", "Cls", False)
+            w_ch2_new = win32_api.WindowInfo(912, 20, "chrome.exe", "", "YouTube - Google Chrome", "Cls", False)
+            w_code_new = win32_api.WindowInfo(913, 21, "Code.exe", "", "main.py - VS Code", "Cls", False)
+            restore_session = {
+                "version": version.SESSION_SCHEMA_VERSION,
+                "monitor_mode": "DISPLAY1",
+                "gap": 0,
+                "auto_add": True,
+                "was_locked": False,
+                "free_move_processes": [],
+                "free_move_windows": [
+                    {"hwnd": 812, "process_name": "chrome.exe", "title": "YouTube - Google Chrome"}
+                ],
+                "monitor_trees": {},
+                "slots": [],
+            }
+            with mock.patch.object(win32_api, "enumerate_monitors", return_value=[mon1]), \
+                 mock.patch.object(win32_api, "scan_open_windows", return_value=[w_ch1_new, w_ch2_new, w_code_new]), \
+                 mock.patch.object(presets, "load_all_presets", return_value=[]), \
+                 mock.patch.object(presets, "load_last_session", return_value=restore_session), \
+                 mock.patch.object(presets, "save_last_session"):
+                app2 = None
+                try:
+                    app2 = main_mod.ZoneLockApp(root, start_minimized=True)
+                    self.assertEqual(app2.free_move_hwnds, {912})
+                    self.assertFalse(app2._is_window_free_move(911, "chrome.exe"))
+                    self.assertTrue(app2._is_window_free_move(912, "chrome.exe"))
+                finally:
+                    self._cleanup_app(app2)
+        finally:
+            root.destroy()
+
+    def test_persistent_admin_elevation_and_task_scheduler_autostart(self) -> None:
+        # 1) XML Task Scheduler hợp lệ với HighestAvailable và không giới hạn 72h
+        xml_text = win32_api._build_autostart_task_xml(
+            exe_path=r"C:\Program Files\ZoneLock\ZoneLock.exe",
+            arguments="--minimized",
+            working_dir=r"C:\Program Files\ZoneLock",
+            run_as_admin=True,
+            user_id=r"PC\Admin",
+        )
+        self.assertIn("<RunLevel>HighestAvailable</RunLevel>", xml_text)
+        self.assertIn("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", xml_text)
+        self.assertIn("<LogonType>InteractiveToken</LogonType>", xml_text)
+        self.assertIn(r"<Command>C:\Program Files\ZoneLock\ZoneLock.exe</Command>", xml_text)
+
+        # 2) Khi đang Admin và có HKCU\Run cũ, sync_elevated_autostart_if_needed nâng cấp lên Task Scheduler
+        with mock.patch.object(win32_api, "is_running_as_admin", return_value=True), \
+             mock.patch.object(win32_api, "_is_registry_autostart_enabled", return_value=True), \
+             mock.patch.object(win32_api, "_get_autostart_task_xml", return_value=None), \
+             mock.patch.object(win32_api, "set_autostart_windows", return_value=True) as mock_set:
+            self.assertTrue(win32_api.sync_elevated_autostart_if_needed())
+            mock_set.assert_called_once_with(True, as_admin=True)
+
+        # 3) main() lần đầu chạy (prefer_admin=None, chưa Admin) -> nâng quyền 1 lần;
+        #    nếu user đồng ý -> không chạy tiếp bản không quyền
+        with tempfile.TemporaryDirectory() as td:
+            settings_path = os.path.join(td, "settings.json")
+            with mock.patch.object(presets, "get_settings_file_path", return_value=settings_path), \
+                 mock.patch.object(sys, "argv", ["ZoneLock.exe"]), \
+                 mock.patch.object(win32_api, "enable_dpi_awareness"), \
+                 mock.patch.object(win32_api, "acquire_single_instance_mutex", return_value=123), \
+                 mock.patch.object(win32_api, "release_single_instance_mutex") as mock_rel, \
+                 mock.patch.object(win32_api, "is_running_as_admin", return_value=False), \
+                 mock.patch.object(win32_api, "restart_as_admin", return_value=True) as mock_elev:
+                main_mod.main()
+                mock_rel.assert_called_once_with(123)
+                mock_elev.assert_called_once_with(preserve_minimized=True)
+
+            # Nếu user từ chối UAC lần đầu -> lưu prefer_admin=False để không lặp vô hạn
+            with mock.patch.object(presets, "get_settings_file_path", return_value=settings_path), \
+                 mock.patch.object(sys, "argv", ["ZoneLock.exe"]), \
+                 mock.patch.object(win32_api, "enable_dpi_awareness"), \
+                 mock.patch.object(win32_api, "acquire_single_instance_mutex", return_value=456), \
+                 mock.patch.object(win32_api, "release_single_instance_mutex"), \
+                 mock.patch.object(win32_api, "is_running_as_admin", return_value=False), \
+                 mock.patch.object(win32_api, "restart_as_admin", return_value=False), \
+                 mock.patch.object(main_mod.tk, "Tk") as mock_tk, \
+                 mock.patch.object(main_mod, "ZoneLockApp"):
+                main_mod.main()
+                self.assertFalse(presets.get_prefer_admin())
+                mock_tk.assert_called_once()
+
+            # Khi khởi động lại ở chế độ Admin (Task Scheduler) -> lưu prefer_admin=True & đồng bộ autostart
+            with mock.patch.object(presets, "get_settings_file_path", return_value=settings_path), \
+                 mock.patch.object(sys, "argv", ["ZoneLock.exe", "--install-autostart"]), \
+                 mock.patch.object(win32_api, "is_running_as_admin", return_value=True), \
+                 mock.patch.object(win32_api, "set_autostart_windows", return_value=True) as mock_inst:
+                main_mod.main()
+                mock_inst.assert_called_once_with(True, as_admin=True)
+                self.assertTrue(presets.get_prefer_admin())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

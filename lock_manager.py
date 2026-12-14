@@ -255,7 +255,8 @@ class LockManager:
         self._tracked_hwnds_snapshot: Set[int] = set()
         self._known_ignored_hwnds: Set[int] = set()
         self._free_move_processes: Set[str] = set()
-        self._free_move_hwnds: Set[int] = set()
+        self._process_free_move_hwnds: Set[int] = set()
+        self._explicit_free_move_hwnds: Set[int] = set()
         self._ignored_hwnds_snapshot: Set[int] = set()
         self._pending_candidates: Dict[int, Tuple[float, float]] = {}
         self._relaunch_targets: Dict[int, str] = {}
@@ -279,7 +280,11 @@ class LockManager:
         self._tracked_hwnds_snapshot = set(self._hwnd_to_slot.keys())
 
     def _refresh_ignored_snapshot(self) -> None:
-        self._ignored_hwnds_snapshot = self._known_ignored_hwnds | self._free_move_hwnds
+        self._ignored_hwnds_snapshot = (
+            self._known_ignored_hwnds
+            | self._process_free_move_hwnds
+            | self._explicit_free_move_hwnds
+        )
 
     def get_locked_hwnds(self) -> Set[int]:
         return self._tracked_hwnds_snapshot
@@ -291,17 +296,26 @@ class LockManager:
         proc = str(process_name or "").strip().lower()
         return bool(proc and proc in self._free_move_processes)
 
+    def is_window_free_move(self, hwnd: int, process_name: str = "") -> bool:
+        if hwnd and hwnd in self._explicit_free_move_hwnds:
+            return True
+        return self.is_process_free_move(process_name)
+
     def set_free_move_processes(self, processes: Set[str]) -> None:
         self._free_move_processes = {
             str(p).strip().lower() for p in processes if str(p or "").strip()
         }
-        # Xóa cache HWND miễn khóa cũ để app vừa bỏ 'Tự do' có thể được nhận lại ngay
-        self._free_move_hwnds.clear()
+        # Xóa cache HWND theo tên tiến trình để app vừa bỏ 'Tự do' có thể được nhận lại ngay
+        self._process_free_move_hwnds.clear()
+        self._refresh_ignored_snapshot()
+
+    def set_free_move_hwnds(self, hwnds: Set[int]) -> None:
+        self._explicit_free_move_hwnds = {int(h) for h in hwnds if h}
         self._refresh_ignored_snapshot()
 
     def mark_free_move_hwnd(self, hwnd: int) -> None:
-        if hwnd and hwnd not in self._free_move_hwnds:
-            self._free_move_hwnds.add(hwnd)
+        if hwnd and hwnd not in self._explicit_free_move_hwnds:
+            self._explicit_free_move_hwnds.add(hwnd)
             self._refresh_ignored_snapshot()
 
     def mark_ignored_hwnd(self, hwnd: int) -> None:
@@ -314,8 +328,11 @@ class LockManager:
         if hwnd in self._known_ignored_hwnds:
             self._known_ignored_hwnds.discard(hwnd)
             changed = True
-        if hwnd in self._free_move_hwnds:
-            self._free_move_hwnds.discard(hwnd)
+        if hwnd in self._process_free_move_hwnds:
+            self._process_free_move_hwnds.discard(hwnd)
+            changed = True
+        if hwnd in self._explicit_free_move_hwnds:
+            self._explicit_free_move_hwnds.discard(hwnd)
             changed = True
         if changed:
             self._refresh_ignored_snapshot()
@@ -330,6 +347,7 @@ class LockManager:
         layout_frozen: bool = False,
         extra_ignored_hwnds: Optional[Set[int]] = None,
         free_move_processes: Optional[Set[str]] = None,
+        free_move_hwnds: Optional[Set[int]] = None,
     ) -> bool:
         self.stop_lock()
         self.auto_add_enabled = auto_add_enabled
@@ -338,7 +356,9 @@ class LockManager:
             self._free_move_processes = {
                 str(p).strip().lower() for p in free_move_processes if str(p or "").strip()
             }
-        self._free_move_hwnds.clear()
+        if free_move_hwnds is not None:
+            self._explicit_free_move_hwnds = {int(h) for h in free_move_hwnds if h}
+        self._process_free_move_hwnds.clear()
         self.slots = {s.slot_index: s for s in slots}
         self._refresh_snapshot()
 
@@ -351,8 +371,10 @@ class LockManager:
         )
         self._known_ignored_hwnds = set()
         for w in open_other:
+            if w.hwnd in self._explicit_free_move_hwnds:
+                continue
             if self.is_process_free_move(w.process_name):
-                self._free_move_hwnds.add(w.hwnd)
+                self._process_free_move_hwnds.add(w.hwnd)
             else:
                 self._known_ignored_hwnds.add(w.hwnd)
         if extra_ignored_hwnds:
@@ -508,7 +530,7 @@ class LockManager:
 
         self.slots.clear()
         self._known_ignored_hwnds.clear()
-        self._free_move_hwnds.clear()
+        self._process_free_move_hwnds.clear()
         self._refresh_ignored_snapshot()
         self._refresh_snapshot()
 
@@ -704,9 +726,13 @@ class LockManager:
                 self._pending_candidates.pop(hwnd, None)
                 continue
 
+            if win_info.hwnd in self._explicit_free_move_hwnds:
+                self._pending_candidates.pop(hwnd, None)
+                continue
+
             if self.is_process_free_move(win_info.process_name):
                 self._pending_candidates.pop(hwnd, None)
-                self._free_move_hwnds.add(win_info.hwnd)
+                self._process_free_move_hwnds.add(win_info.hwnd)
                 ignored_added = True
                 continue
 
@@ -760,10 +786,12 @@ class LockManager:
         )
         free_added = False
         for w in new_wins:
+            if w.hwnd in self._explicit_free_move_hwnds:
+                continue
             if w.process_name.lower() in pending_procs:
                 continue
             if self.is_process_free_move(w.process_name):
-                self._free_move_hwnds.add(w.hwnd)
+                self._process_free_move_hwnds.add(w.hwnd)
                 free_added = True
                 continue
             self._enqueue_candidate(w.hwnd, delay=0.06)

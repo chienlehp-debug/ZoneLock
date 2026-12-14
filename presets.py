@@ -264,6 +264,47 @@ def get_last_session_file_path() -> str:
     return os.path.join(os.path.dirname(get_presets_file_path()), "last_session.json")
 
 
+def get_settings_file_path() -> str:
+    """Đường dẫn lưu cấu hình ứng dụng (%APPDATA%\\ZoneLock\\settings.json)."""
+    return os.path.join(os.path.dirname(get_presets_file_path()), "settings.json")
+
+
+def load_app_settings() -> Dict[str, Any]:
+    """Đọc file cấu hình ứng dụng (an toàn với BOM)."""
+    path = get_settings_file_path()
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    return {}
+
+
+def save_app_settings(updates: Dict[str, Any]) -> bool:
+    """Cập nhật và ghi nguyên tử file cấu hình ứng dụng."""
+    data = load_app_settings()
+    data.update(updates)
+    return _atomic_write_json(get_settings_file_path(), data)
+
+
+def get_prefer_admin() -> Optional[bool]:
+    """Trả về None nếu chưa từng hỏi/cấu hình nâng quyền; True/False nếu đã lưu."""
+    data = load_app_settings()
+    val = data.get("prefer_admin")
+    if isinstance(val, bool):
+        return val
+    return None
+
+
+def set_prefer_admin(enabled: bool) -> bool:
+    """Lưu lựa chọn tự động nâng quyền Administrator."""
+    return save_app_settings({"prefer_admin": bool(enabled)})
+
+
 def save_last_session(payload: Dict[str, Any]) -> None:
     """Lưu trạng thái màn hình, bố cục, khiên và danh sách app của phiên cuối."""
     _atomic_write_json(get_last_session_file_path(), payload)

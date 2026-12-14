@@ -1,5 +1,5 @@
 #define MyAppName "ZoneLock"
-#define MyAppVersion "3.1"
+#define MyAppVersion "3.11"
 #define MyAppExeName "ZoneLock.exe"
 #ifndef SourceDir
   #define SourceDir "dist\ZoneLock"
@@ -20,7 +20,7 @@ OutputBaseFilename=ZoneLock_Setup_v{#MyAppVersion}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-PrivilegesRequired=lowest
+PrivilegesRequired=admin
 AppMutex=ZoneLock_SingleInstance_Mutex_v1
 #ifexist "app.ico"
 SetupIconFile=app.ico
@@ -42,8 +42,11 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "ZoneLock"; ValueData: """{app}\{#MyAppExeName}"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "ZoneLock"; Flags: dontcreatekey uninsdeletevalue
 
 [Run]
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--install-autostart"; Flags: runhidden waituntilterminated; Tasks: autostart
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--uninstall-autostart"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveZoneLockAutostart"

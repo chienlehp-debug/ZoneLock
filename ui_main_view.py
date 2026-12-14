@@ -628,6 +628,13 @@ def build_main_ui(app) -> None:
         text="Khởi động cùng Windows",
         variable=app.autostart_var,
         command=app._toggle_autostart,
+    ).pack(anchor=tk.W, pady=(0, 2))
+
+    ttk.Checkbutton(
+        body_opts,
+        text="🛡 Tự nâng quyền Admin khi mở",
+        variable=app.prefer_admin_var,
+        command=app._toggle_prefer_admin,
     ).pack(anchor=tk.W)
 
     # ---- CARD 4: TÁC GIẢ CLV ----
@@ -723,7 +730,12 @@ def _open_tree_context_menu(app, event: tk.Event) -> None:
     )
     app._row_context_menu = menu
     is_sel = hwnd in app.selected_hwnds
-    is_free = app._is_process_free_move(win.process_name)
+    is_free = app._is_window_free_move(hwnd, win.process_name)
+    proc_l = win.process_name.strip().lower()
+    same_proc_wins = [
+        w for w in app.all_windows if w.process_name.strip().lower() == proc_l
+    ]
+    same_proc_cnt = len(same_proc_wins)
 
     menu.add_command(
         label="☐ Bỏ chọn khóa cửa sổ này" if is_sel else "☑ Chọn khóa cửa sổ này",
@@ -731,12 +743,24 @@ def _open_tree_context_menu(app, event: tk.Event) -> None:
     )
     menu.add_command(
         label=(
-            f"✓ Tắt Di chuyển tự do ({win.process_name})"
+            "✓ Tắt Di chuyển tự do cửa sổ này"
             if is_free
-            else f"🕊 Bật Di chuyển tự do ({win.process_name})"
+            else "🕊 Bật Di chuyển tự do cửa sổ này"
         ),
-        command=lambda p=win.process_name: app.toggle_free_move_process(p),
+        command=lambda h=hwnd: app.toggle_free_move_hwnd(h),
     )
+    if same_proc_cnt > 1:
+        all_proc_free = app._is_process_free_move(win.process_name) or all(
+            app._is_window_free_move(w.hwnd, w.process_name) for w in same_proc_wins
+        )
+        menu.add_command(
+            label=(
+                f"✓ Tắt Tự do tất cả ({win.process_name} • {same_proc_cnt})"
+                if all_proc_free
+                else f"🕊 Bật Tự do tất cả ({win.process_name} • {same_proc_cnt})"
+            ),
+            command=lambda p=win.process_name: app.toggle_free_move_process(p),
+        )
     if is_sel:
         menu.add_separator()
         menu.add_command(label="↑ Đẩy thứ tự lên", command=lambda: app.move_slot(-1))

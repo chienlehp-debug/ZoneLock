@@ -4,9 +4,11 @@ from dataclasses import dataclass
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Dict, List, Optional, Set, Tuple
 import winreg
+from xml.sax.saxutils import escape as _xml_escape
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -108,6 +110,7 @@ VK_R = 0x52
 
 AUTOSTART_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 AUTOSTART_VALUE_NAME = "ZoneLock"
+AUTOSTART_TASK_NAME = "ZoneLock"
 
 IGNORED_CLASSES = {
     "Progman",
@@ -586,9 +589,14 @@ def is_running_as_admin() -> bool:
         return False
 
 
-def restart_as_admin() -> bool:
+def restart_as_admin(preserve_minimized: bool = False) -> bool:
     """Khởi động lại ZoneLock với quyền Administrator để điều khiển app chạy Admin."""
-    extra_args = [a for a in sys.argv[1:] if a != "--minimized"]
+    extra_args = [
+        a
+        for a in sys.argv[1:]
+        if a not in ("--install-autostart", "--uninstall-autostart", "--no-elevate")
+        and (preserve_minimized or a != "--minimized")
+    ]
     if getattr(sys, "frozen", False):
         exe = sys.executable
         params = " ".join(f'"{a}"' for a in extra_args)
@@ -603,9 +611,11 @@ def restart_as_admin() -> bool:
     return bool(res and int(res) > 32)
 
 
-def _get_autostart_command() -> str:
+def _get_autostart_target() -> Tuple[str, str, str]:
+    """Trả về (executable, arguments, working_dir) cho tác vụ khởi động cùng Windows."""
     if getattr(sys, "frozen", False):
-        return f'"{sys.executable}" --minimized'
+        exe = sys.executable
+        return (exe, "--minimized", os.path.dirname(exe))
     exe_dir, exe_name = os.path.split(sys.executable)
     pythonw = (
         os.path.join(exe_dir, "pythonw.exe")
@@ -615,10 +625,97 @@ def _get_autostart_command() -> str:
     if not os.path.isfile(pythonw):
         pythonw = sys.executable
     script = os.path.abspath(sys.argv[0])
-    return f'"{pythonw}" "{script}" --minimized'
+    return (pythonw, f'"{script}" --minimized', os.path.dirname(script))
 
 
-def is_autostart_enabled() -> bool:
+def _get_autostart_command() -> str:
+    exe, args, _ = _get_autostart_target()
+    return f'"{exe}" {args}'
+
+
+def _get_current_user_id() -> str:
+    user = os.environ.get("USERNAME", "").strip()
+    domain = os.environ.get("USERDOMAIN", "").strip()
+    if domain and user:
+        return f"{domain}\\{user}"
+    return user
+
+
+def _build_autostart_task_xml(
+    exe_path: str,
+    arguments: str,
+    working_dir: str,
+    run_as_admin: bool,
+    user_id: str,
+) -> str:
+    run_level = "HighestAvailable" if run_as_admin else "LeastPrivilege"
+    u_xml = _xml_escape(user_id)
+    e_xml = _xml_escape(exe_path)
+    a_xml = _xml_escape(arguments)
+    w_xml = _xml_escape(working_dir or os.path.dirname(exe_path))
+    user_block = f"      <UserId>{u_xml}</UserId>\r\n" if user_id else ""
+    return (
+        '<?xml version="1.0" encoding="UTF-16"?>\r\n'
+        '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\r\n'
+        "  <RegistrationInfo>\r\n"
+        "    <Description>ZoneLock auto-start at Windows logon</Description>\r\n"
+        "  </RegistrationInfo>\r\n"
+        "  <Triggers>\r\n"
+        "    <LogonTrigger>\r\n"
+        "      <Enabled>true</Enabled>\r\n"
+        f"{user_block}"
+        "    </LogonTrigger>\r\n"
+        "  </Triggers>\r\n"
+        "  <Principals>\r\n"
+        '    <Principal id="Author">\r\n'
+        f"{user_block}"
+        "      <LogonType>InteractiveToken</LogonType>\r\n"
+        f"      <RunLevel>{run_level}</RunLevel>\r\n"
+        "    </Principal>\r\n"
+        "  </Principals>\r\n"
+        "  <Settings>\r\n"
+        "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n"
+        "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n"
+        "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n"
+        "    <AllowHardTerminate>false</AllowHardTerminate>\r\n"
+        "    <StartWhenAvailable>true</StartWhenAvailable>\r\n"
+        "    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n"
+        "    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n"
+        "    <Enabled>true</Enabled>\r\n"
+        "    <Hidden>false</Hidden>\r\n"
+        "    <RunOnlyIfIdle>false</RunOnlyIfIdle>\r\n"
+        "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n"
+        "    <Priority>5</Priority>\r\n"
+        "  </Settings>\r\n"
+        '  <Actions Context="Author">\r\n'
+        "    <Exec>\r\n"
+        f"      <Command>{e_xml}</Command>\r\n"
+        f"      <Arguments>{a_xml}</Arguments>\r\n"
+        f"      <WorkingDirectory>{w_xml}</WorkingDirectory>\r\n"
+        "    </Exec>\r\n"
+        "  </Actions>\r\n"
+        "</Task>\r\n"
+    )
+
+
+def _run_schtasks(args: List[str]) -> Tuple[int, str]:
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    try:
+        proc = subprocess.run(
+            ["schtasks.exe", *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=flags,
+            timeout=8,
+        )
+        return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+    except Exception as exc:
+        return -1, str(exc)
+
+
+def _is_registry_autostart_enabled() -> bool:
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_REG_PATH, 0, winreg.KEY_READ) as key:
             val, _ = winreg.QueryValueEx(key, AUTOSTART_VALUE_NAME)
@@ -627,7 +724,7 @@ def is_autostart_enabled() -> bool:
         return False
 
 
-def set_autostart_windows(enable: bool) -> bool:
+def _set_registry_autostart(enable: bool) -> bool:
     try:
         with winreg.OpenKey(
             winreg.HKEY_CURRENT_USER, AUTOSTART_REG_PATH, 0, winreg.KEY_SET_VALUE
@@ -644,6 +741,104 @@ def set_autostart_windows(enable: bool) -> bool:
         return True
     except OSError:
         return False
+
+
+def _get_autostart_task_xml() -> Optional[str]:
+    rc, out = _run_schtasks(["/Query", "/TN", AUTOSTART_TASK_NAME, "/XML"])
+    if rc == 0 and out.strip():
+        return out
+    return None
+
+
+def is_autostart_task_enabled() -> bool:
+    rc, _ = _run_schtasks(["/Query", "/TN", AUTOSTART_TASK_NAME])
+    return rc == 0
+
+
+def is_autostart_task_admin() -> bool:
+    xml_text = _get_autostart_task_xml()
+    return bool(xml_text and "<RunLevel>HighestAvailable</RunLevel>" in xml_text)
+
+
+def is_autostart_enabled() -> bool:
+    return is_autostart_task_enabled() or _is_registry_autostart_enabled()
+
+
+def set_autostart_windows(enable: bool, as_admin: Optional[bool] = None) -> bool:
+    if not enable:
+        reg_ok = _set_registry_autostart(False)
+        task_ok = True
+        if is_autostart_task_enabled():
+            rc, _ = _run_schtasks(["/Delete", "/TN", AUTOSTART_TASK_NAME, "/F"])
+            task_ok = rc == 0
+        return reg_ok and task_ok
+
+    running_admin = is_running_as_admin()
+    want_admin = running_admin if as_admin is None else bool(as_admin)
+
+    if want_admin:
+        if not running_admin:
+            return False
+        exe_path, arguments, working_dir = _get_autostart_target()
+        xml_content = _build_autostart_task_xml(
+            exe_path=exe_path,
+            arguments=arguments,
+            working_dir=working_dir,
+            run_as_admin=True,
+            user_id=_get_current_user_id(),
+        )
+        tmp_path: Optional[str] = None
+        try:
+            fd, tmp_path = tempfile.mkstemp(
+                prefix="zl_task_", suffix=".xml", dir=tempfile.gettempdir()
+            )
+            with os.fdopen(fd, "w", encoding="utf-16") as f:
+                f.write(xml_content)
+            rc, _ = _run_schtasks(
+                ["/Create", "/TN", AUTOSTART_TASK_NAME, "/XML", tmp_path, "/F"]
+            )
+            if rc == 0:
+                _set_registry_autostart(False)
+                return True
+            return False
+        except OSError:
+            return False
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
+    # Chế độ thường (không Admin): gỡ Task nâng cao (nếu có) và ghi khóa Run
+    if is_autostart_task_enabled():
+        _run_schtasks(["/Delete", "/TN", AUTOSTART_TASK_NAME, "/F"])
+    return _set_registry_autostart(True)
+
+
+def sync_elevated_autostart_if_needed() -> bool:
+    """
+    Khi đang chạy quyền Admin, tự động nâng cấp khóa HKCU\\Run cũ (hoặc Task cũ khác đường dẫn)
+    sang Task Scheduler RunLevel=HighestAvailable để lần khởi động lại sau không cần UAC.
+    """
+    if not is_running_as_admin():
+        return False
+    reg_on = _is_registry_autostart_enabled()
+    xml_text = _get_autostart_task_xml()
+    if not reg_on and xml_text is None:
+        return False
+
+    exe_path, _, _ = _get_autostart_target()
+    escaped_exe = _xml_escape(exe_path)
+    needs_update = (
+        reg_on
+        or xml_text is None
+        or "<RunLevel>HighestAvailable</RunLevel>" not in xml_text
+        or f"<Command>{escaped_exe}</Command>" not in xml_text
+    )
+    if needs_update:
+        return set_autostart_windows(True, as_admin=True)
+    return True
 
 
 def _get_monitor_dpi_percent(hmon: int) -> int:

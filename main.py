@@ -108,7 +108,8 @@ class ZoneLockApp:
         self.window_map: Dict[int, win32_api.WindowInfo] = {}
         self.selected_hwnds: List[int] = []
         self.hwnd_monitor_map: Dict[int, int] = {}  # hwnd -> monitor.index
-        self.free_move_processes: Set[str] = set()  # process_name.lower() di chuyển tự do
+        self.free_move_processes: Set[str] = set()  # process_name.lower() di chuyển tự do (cả app)
+        self.free_move_hwnds: Set[int] = set()  # hwnd riêng lẻ được chọn di chuyển tự do
         self.table_filter_mode: str = "all"  # "all" | "selected" | "free"
         self._was_multi_mode: bool = False
         self.saved_presets: List[presets.WorkspacePreset] = []
@@ -136,8 +137,12 @@ class ZoneLockApp:
         self.screen_pattern_var = tk.StringVar()
         self.custom_screen_patterns: Dict[int, Tuple[str, str]] = {}
         self.autostart_var = tk.BooleanVar(value=win32_api.is_autostart_enabled())
+        pref_admin = presets.get_prefer_admin()
+        self.prefer_admin_var = tk.BooleanVar(
+            value=bool(win32_api.is_running_as_admin() if pref_admin is None else pref_admin)
+        )
         self.status_var = tk.StringVar(
-            value="Click cột 'Khóa' để chia ô hoặc cột 'Tự do' để cho phép app di chuyển tự do."
+            value="Click cột 'Khóa' để chia ô hoặc cột 'Tự do' để thả riêng từng cửa sổ di chuyển tự do."
         )
 
         # Trạng thái khóa & lớp phủ
@@ -199,6 +204,7 @@ class ZoneLockApp:
             on_toggle_slot_shield=self._toggle_slot_shield,
             on_clear_all_shields=self._clear_all_shields,
             on_toggle_free_move=self.toggle_free_move_process,
+            on_toggle_free_move_hwnd=self.toggle_free_move_hwnd,
             on_clear_all_free_move=self.clear_all_free_move_processes,
             on_load_preset=self._load_preset_by_name,
         )
@@ -293,39 +299,173 @@ class ZoneLockApp:
         finally:
             self._modal_dialog_depth = max(0, self._modal_dialog_depth - 1)
 
-    def _elevate_admin(self) -> None:
+    def _elevate_admin(self, preserve_minimized: bool = False) -> bool:
+        prev_pref = presets.get_prefer_admin()
+        presets.set_prefer_admin(True)
         if self._instance_mutex:
             win32_api.release_single_instance_mutex(self._instance_mutex)
             self._instance_mutex = None
-        if win32_api.restart_as_admin():
+        if win32_api.restart_as_admin(preserve_minimized=preserve_minimized):
             self._quit_app()
+            return True
+        if prev_pref is not None:
+            presets.set_prefer_admin(prev_pref)
         else:
-            self._instance_mutex = win32_api.acquire_single_instance_mutex()
-            self._show_messagebox(
-                messagebox.showwarning,
-                "Không thể nâng quyền",
-                "Không thể khởi động lại với quyền Administrator.",
-                parent=self.root,
+            presets.set_prefer_admin(False)
+        self._instance_mutex = win32_api.acquire_single_instance_mutex()
+        self._show_messagebox(
+            messagebox.showwarning,
+            "Không thể nâng quyền",
+            "Không thể khởi động lại với quyền Administrator.",
+            parent=self.root,
+        )
+        return False
+
+    def _toggle_prefer_admin(self) -> None:
+        desired = bool(self.prefer_admin_var.get())
+        presets.set_prefer_admin(desired)
+        if desired:
+            if not win32_api.is_running_as_admin():
+                if not self._elevate_admin():
+                    self.prefer_admin_var.set(False)
+                    presets.set_prefer_admin(False)
+                return
+            if self.autostart_var.get():
+                win32_api.set_autostart_windows(True, as_admin=True)
+            self.status_var.set(
+                "Đã bật tự nâng quyền Administrator (lưu qua các lần khởi động lại)."
             )
+            return
+
+        if self.autostart_var.get() and win32_api.is_autostart_task_admin():
+            if win32_api.is_running_as_admin():
+                win32_api.set_autostart_windows(True, as_admin=False)
+            else:
+                self.status_var.set(
+                    "Đã tắt tự nâng quyền. Bỏ & bật lại 'Khởi động cùng Windows' với Admin nếu muốn hạ quyền khởi động."
+                )
+                return
+        self.status_var.set("Đã tắt tự nâng quyền Administrator khi mở.")
 
     def _toggle_autostart(self) -> None:
-        desired = self.autostart_var.get()
-        if not win32_api.set_autostart_windows(desired):
+        desired = bool(self.autostart_var.get())
+        as_admin = bool(
+            win32_api.is_running_as_admin() and self.prefer_admin_var.get()
+        )
+        if not win32_api.set_autostart_windows(desired, as_admin=as_admin):
             self.autostart_var.set(win32_api.is_autostart_enabled())
+            if not desired and not win32_api.is_running_as_admin() and win32_api.is_autostart_task_admin():
+                if self._show_messagebox(
+                    messagebox.askyesno,
+                    "Cần quyền Administrator",
+                    "Tác vụ khởi động cùng Windows đang chạy ở mức Administrator.\n"
+                    "Bạn có muốn nâng quyền Admin để gỡ bỏ tác vụ này không?",
+                    parent=self.root,
+                ):
+                    self._elevate_admin()
+                return
             self._show_messagebox(
                 messagebox.showwarning,
-                "Lỗi Registry",
+                "Lỗi khởi động cùng Windows",
                 "Không thể cập nhật thiết lập khởi động cùng Windows.",
                 parent=self.root,
             )
+            return
+        if desired and win32_api.is_running_as_admin() and as_admin:
+            self.status_var.set(
+                "Đã bật khởi động cùng Windows ở mức Administrator (không hỏi lại UAC)."
+            )
 
     # =========================================================================
-    # QUẢN LÝ APP DI CHUYỂN TỰ DO (FREE-MOVE) & BỘ LỌC BẢNG
+    # QUẢN LÝ DI CHUYỂN TỰ DO (THEO TỪNG CỬA SỔ HOẶC CẢ APP) & BỘ LỌC BẢNG
     # =========================================================================
 
     def _is_process_free_move(self, process_name: str) -> bool:
         norm = presets.normalize_process_name(process_name)
         return bool(norm and norm in self.free_move_processes)
+
+    def _is_window_free_move(self, hwnd: int, process_name: str = "") -> bool:
+        if hwnd and hwnd in self.free_move_hwnds:
+            return True
+        return self._is_process_free_move(process_name)
+
+    def _count_free_move_items(self) -> int:
+        open_procs_counted: Set[str] = set()
+        count = 0
+        seen_hwnds: Set[int] = set()
+        for w in self.all_windows:
+            if w.hwnd in seen_hwnds:
+                continue
+            seen_hwnds.add(w.hwnd)
+            proc_l = presets.normalize_process_name(w.process_name)
+            if w.hwnd in self.free_move_hwnds or (proc_l and proc_l in self.free_move_processes):
+                count += 1
+                if proc_l:
+                    open_procs_counted.add(proc_l)
+        for h in self.free_move_hwnds:
+            if h not in seen_hwnds:
+                count += 1
+        for proc_l in self.free_move_processes:
+            if proc_l not in open_procs_counted:
+                count += 1
+        return count
+
+    def _get_window_info_by_hwnd(self, hwnd: int) -> Optional[win32_api.WindowInfo]:
+        win = self.window_map.get(hwnd)
+        if win is not None:
+            return win
+        for w in win32_api.scan_open_windows(exclude_pid=os.getpid()):
+            if w.hwnd == hwnd:
+                return w
+        return None
+
+    def _promote_sibling_windows_to_hwnd_free_move(
+        self, proc_l: str, exclude_hwnd: int
+    ) -> None:
+        """Khi tắt 'Tự do' cho 1 cửa sổ thuộc app đang Tự do cả app, giữ nguyên Tự do cho các cửa sổ còn lại."""
+        if not proc_l or proc_l not in self.free_move_processes:
+            return
+        pool: Dict[int, win32_api.WindowInfo] = {w.hwnd: w for w in self.all_windows}
+        for w in win32_api.scan_open_windows(exclude_pid=os.getpid()):
+            pool.setdefault(w.hwnd, w)
+        for w in pool.values():
+            if w.hwnd != exclude_hwnd and presets.normalize_process_name(w.process_name) == proc_l:
+                self.free_move_hwnds.add(w.hwnd)
+        self.free_move_processes.discard(proc_l)
+        self.lock_manager.set_free_move_processes(self.free_move_processes)
+        self.lock_manager.set_free_move_hwnds(self.free_move_hwnds)
+
+    def _release_slots_for_free_move(self, target_slots: List[LockedSlot]) -> int:
+        if not self.lock_manager.active or not target_slots:
+            return 0
+        released_count = 0
+        affected_mids: Set[int] = set()
+        for slot in target_slots:
+            mid = self.slot_monitor_map.pop(slot.slot_index, None)
+            ov = self.shield_overlays.pop(slot.slot_index, None)
+            if ov:
+                ov.destroy()
+            self.shielded_slots.discard(slot.slot_index)
+            self.slot_restore_hints.pop(slot.slot_index, None)
+            if mid is not None and mid in self.current_monitor_trees:
+                cur_tree = self.current_monitor_trees[mid]
+                hint = layout_engine.get_restore_hint(cur_tree, slot.slot_index)
+                if slot.hwnd:
+                    self._free_move_restore_hints[slot.hwnd] = (mid, hint)
+                self.current_monitor_trees[mid] = layout_engine.remove_slot_from_tree(
+                    cur_tree, slot.slot_index
+                )
+                affected_mids.add(mid)
+            self.lock_manager.remove_slot(slot.slot_index)
+            if slot.hwnd:
+                self.lock_manager.mark_free_move_hwnd(slot.hwnd)
+            released_count += 1
+
+        if released_count:
+            for mid in sorted(affected_mids):
+                self._reflow_monitor(mid)
+            self._sync_monitor_shield_checkboxes()
+        return released_count
 
     def _set_table_filter(self, mode: str) -> None:
         if mode not in ("all", "selected", "free"):
@@ -408,18 +548,84 @@ class ZoneLockApp:
             self._raise_control_panels()
             self._sync_monitor_shield_checkboxes()
 
+    def toggle_free_move_hwnd(self, hwnd: int) -> bool:
+        """Bật/tắt chế độ Di chuyển tự do cho RIÊNG 1 cửa sổ (HWND), không ảnh hưởng cửa sổ khác cùng app."""
+        if not hwnd:
+            return False
+        win = self._get_window_info_by_hwnd(hwnd)
+        if win is not None and hwnd not in self.window_map:
+            self.window_map[hwnd] = win
+        proc_l = presets.normalize_process_name(win.process_name) if win is not None else ""
+        short_title = (win.title[:36] + "…") if (win is not None and len(win.title) > 36) else (win.title if win is not None else f"HWND {hwnd}")
+        label = f"{win.process_name} ({short_title})" if win is not None and short_title else (win.process_name if win is not None else f"HWND {hwnd}")
+
+        currently_free = self._is_window_free_move(hwnd, win.process_name if win is not None else "")
+        if not currently_free:
+            self.free_move_hwnds.add(hwnd)
+            self.lock_manager.set_free_move_hwnds(self.free_move_hwnds)
+
+            if hwnd in self.selected_hwnds:
+                self._clear_unlocked_custom_layout()
+                self.selected_hwnds = [h for h in self.selected_hwnds if h != hwnd]
+                self.hwnd_monitor_map.pop(hwnd, None)
+
+            released_count = 0
+            if self.lock_manager.active:
+                target_slots = [
+                    s for s in list(self.lock_manager.slots.values()) if s.hwnd == hwnd
+                ]
+                released_count = self._release_slots_for_free_move(target_slots)
+
+            self._update_controls()
+            self.render_tree()
+            self._sync_tray_state()
+            extra = (
+                " (đã thả ô & lấp đầy phần còn lại)" if released_count else ""
+            )
+            self.status_var.set(f"🕊 Đã bật Di chuyển tự do cho {label}{extra}.")
+            self._save_last_session()
+            return True
+
+        # --- TẮT DI CHUYỂN TỰ DO CHO RIÊNG CỬA SỔ NÀY ---
+        if proc_l and proc_l in self.free_move_processes:
+            self._promote_sibling_windows_to_hwnd_free_move(proc_l, exclude_hwnd=hwnd)
+        self.free_move_hwnds.discard(hwnd)
+        self.lock_manager.set_free_move_hwnds(self.free_move_hwnds)
+
+        if self.lock_manager.active:
+            self.lock_manager.unmark_ignored_hwnd(hwnd)
+            if win is not None and not win.is_minimized and not self.layout_frozen_var.get():
+                self._reclaim_free_move_windows([win])
+
+        self._update_controls()
+        self.render_tree()
+        self._sync_tray_state()
+        self.status_var.set(f"Đã tắt Di chuyển tự do cho {label}.")
+        self._save_last_session()
+        return False
+
     def toggle_free_move_process(self, process_name: str) -> bool:
-        """Bật/tắt chế độ Di chuyển tự do cho một phần mềm (.exe), lưu bền vững qua các phiên."""
+        """Bật/tắt chế độ Di chuyển tự do cho cả phần mềm (.exe), lưu bền vững qua các phiên."""
         proc_l = presets.normalize_process_name(process_name)
         if not proc_l:
             self.status_var.set("Không thể xác định tên tiến trình (.exe) cho cửa sổ này.")
             return False
 
         display_name = process_name.strip() or proc_l
-        if proc_l not in self.free_move_processes:
+        matching_all = [
+            w for w in self.all_windows if presets.normalize_process_name(w.process_name) == proc_l
+        ]
+        all_windows_currently_free = proc_l in self.free_move_processes or (
+            bool(matching_all)
+            and all(w.hwnd in self.free_move_hwnds for w in matching_all)
+        )
+        if not all_windows_currently_free:
             # --- BẬT DI CHUYỂN TỰ DO ---
             self.free_move_processes.add(proc_l)
+            for w in matching_all:
+                self.free_move_hwnds.discard(w.hwnd)
             self.lock_manager.set_free_move_processes(self.free_move_processes)
+            self.lock_manager.set_free_move_hwnds(self.free_move_hwnds)
 
             # Bỏ khỏi danh sách chọn trước khi khóa
             removed_sel = [
@@ -436,39 +642,16 @@ class ZoneLockApp:
                     self.hwnd_monitor_map.pop(h, None)
 
             # Nếu đang khóa cứng -> thả ngay mọi ô của tiến trình này ra khỏi lưới & reflow
-            released_count = 0
-            affected_mids: Set[int] = set()
-            if self.lock_manager.active:
-                target_slots = [
+            target_slots = (
+                [
                     s
                     for s in list(self.lock_manager.slots.values())
                     if s.process_name.lower() == proc_l
                 ]
-                for slot in target_slots:
-                    mid = self.slot_monitor_map.pop(slot.slot_index, None)
-                    ov = self.shield_overlays.pop(slot.slot_index, None)
-                    if ov:
-                        ov.destroy()
-                    self.shielded_slots.discard(slot.slot_index)
-                    self.slot_restore_hints.pop(slot.slot_index, None)
-                    if mid is not None and mid in self.current_monitor_trees:
-                        cur_tree = self.current_monitor_trees[mid]
-                        hint = layout_engine.get_restore_hint(cur_tree, slot.slot_index)
-                        if slot.hwnd:
-                            self._free_move_restore_hints[slot.hwnd] = (mid, hint)
-                        self.current_monitor_trees[mid] = layout_engine.remove_slot_from_tree(
-                            cur_tree, slot.slot_index
-                        )
-                        affected_mids.add(mid)
-                    self.lock_manager.remove_slot(slot.slot_index)
-                    if slot.hwnd:
-                        self.lock_manager.mark_free_move_hwnd(slot.hwnd)
-                    released_count += 1
-
-                if released_count:
-                    for mid in sorted(affected_mids):
-                        self._reflow_monitor(mid)
-                    self._sync_monitor_shield_checkboxes()
+                if self.lock_manager.active
+                else []
+            )
+            released_count = self._release_slots_for_free_move(target_slots)
 
             self._update_controls()
             self.render_tree()
@@ -486,7 +669,12 @@ class ZoneLockApp:
 
         # --- TẮT DI CHUYỂN TỰ DO ---
         self.free_move_processes.discard(proc_l)
+        for h in list(self.free_move_hwnds):
+            w_h = self.window_map.get(h)
+            if w_h is not None and presets.normalize_process_name(w_h.process_name) == proc_l:
+                self.free_move_hwnds.discard(h)
         self.lock_manager.set_free_move_processes(self.free_move_processes)
+        self.lock_manager.set_free_move_hwnds(self.free_move_hwnds)
 
         if self.lock_manager.active:
             open_now = win32_api.scan_open_windows(
@@ -508,16 +696,18 @@ class ZoneLockApp:
         return False
 
     def clear_all_free_move_processes(self) -> None:
-        if not self.free_move_processes:
+        count = self._count_free_move_items()
+        if count == 0 and not self.free_move_processes and not self.free_move_hwnds:
             return
-        count = len(self.free_move_processes)
         self.free_move_processes.clear()
+        self.free_move_hwnds.clear()
         self._free_move_restore_hints.clear()
         self.lock_manager.set_free_move_processes(set())
+        self.lock_manager.set_free_move_hwnds(set())
         self._update_controls()
         self.render_tree()
         self._sync_tray_state()
-        self.status_var.set(f"Đã hủy chế độ Di chuyển tự do của {count} phần mềm.")
+        self.status_var.set(f"Đã hủy chế độ Di chuyển tự do ({count} mục).")
         self._save_last_session()
 
     # =========================================================================
@@ -548,6 +738,15 @@ class ZoneLockApp:
                 }
             )
         )
+        locked_hwnds = tuple(
+            sorted(
+                {
+                    s.hwnd
+                    for s in self.lock_manager.slots.values()
+                    if s.hwnd and s.state != "CLOSED"
+                }
+            )
+        )
         return TrayMenuState(
             is_locked=is_locked,
             active_slot_count=active_cnt,
@@ -558,7 +757,9 @@ class ZoneLockApp:
             monitor_shields=mon_shields,
             slot_shields=slot_shields,
             free_move_processes=tuple(sorted(self.free_move_processes)),
+            free_move_hwnds=tuple(sorted(self.free_move_hwnds)),
             locked_processes=locked_procs,
+            locked_hwnds=locked_hwnds,
             preset_names=tuple(p.name for p in self.saved_presets),
         )
 
@@ -1037,11 +1238,21 @@ class ZoneLockApp:
         self.all_windows = win32_api.scan_open_windows(exclude_pid=my_pid)
         self.window_map = {w.hwnd: w for w in self.all_windows}
 
+        if self.free_move_hwnds:
+            alive_free = {
+                h
+                for h in self.free_move_hwnds
+                if h in self.window_map or win32_api.is_window_alive(h)
+            }
+            if alive_free != self.free_move_hwnds:
+                self.free_move_hwnds = alive_free
+                self.lock_manager.set_free_move_hwnds(self.free_move_hwnds)
+
         self.selected_hwnds = [
             h
             for h in self.selected_hwnds
             if h in self.window_map
-            and not self._is_process_free_move(self.window_map[h].process_name)
+            and not self._is_window_free_move(h, self.window_map[h].process_name)
         ]
         self.hwnd_monitor_map = {
             h: m for h, m in self.hwnd_monitor_map.items() if h in self.window_map
@@ -1102,7 +1313,7 @@ class ZoneLockApp:
                 continue
 
             is_sel = win.hwnd in selected_set
-            is_free = self._is_process_free_move(win.process_name)
+            is_free = self._is_window_free_move(win.hwnd, win.process_name)
 
             if self.table_filter_mode == "selected" and not is_sel:
                 continue
@@ -1169,10 +1380,14 @@ class ZoneLockApp:
             self.selected_hwnds.remove(hwnd)
             self.hwnd_monitor_map.pop(hwnd, None)
         else:
-            if win is not None and self._is_process_free_move(win.process_name):
+            if win is not None and self._is_window_free_move(hwnd, win.process_name):
                 proc_l = presets.normalize_process_name(win.process_name)
-                self.free_move_processes.discard(proc_l)
-                self.lock_manager.set_free_move_processes(self.free_move_processes)
+                if proc_l and proc_l in self.free_move_processes:
+                    self._promote_sibling_windows_to_hwnd_free_move(
+                        proc_l, exclude_hwnd=hwnd
+                    )
+                self.free_move_hwnds.discard(hwnd)
+                self.lock_manager.set_free_move_hwnds(self.free_move_hwnds)
                 self.status_var.set(
                     f"Đã bỏ chế độ Tự do và tích chọn khóa {win.process_name}."
                 )
@@ -1223,12 +1438,10 @@ class ZoneLockApp:
         if col_id == "#1":
             self._toggle_hwnd(hwnd)
         elif col_id == "#2":
-            win = self.window_map.get(hwnd)
-            if win is not None:
-                self.toggle_free_move_process(win.process_name)
-                if self.tree.exists(item_id):
-                    self.tree.focus(item_id)
-                    self.tree.selection_set(item_id)
+            self.toggle_free_move_hwnd(hwnd)
+            if self.tree.exists(item_id):
+                self.tree.focus(item_id)
+                self.tree.selection_set(item_id)
         elif col_id == "#4":
             self._cycle_window_monitor(hwnd)
 
@@ -1270,7 +1483,7 @@ class ZoneLockApp:
         keyword = self.search_var.get().strip().lower()
         selected_set = set(self.selected_hwnds)
         for win in self.all_windows:
-            if self._is_process_free_move(win.process_name):
+            if self._is_window_free_move(win.hwnd, win.process_name):
                 continue
             if keyword and (
                 keyword not in win.process_name.lower()
@@ -1295,7 +1508,7 @@ class ZoneLockApp:
 
     def _update_controls(self) -> None:
         count = len(self.selected_hwnds)
-        free_cnt = len(self.free_move_processes)
+        free_cnt = self._count_free_move_items()
         free_suffix = f"  •  🕊 Tự do: {free_cnt}" if free_cnt > 0 else ""
         self.count_label.config(
             text=(
@@ -1966,7 +2179,7 @@ class ZoneLockApp:
         in_span_mode = self._active_span_mode and len(self.monitors) >= 2
 
         for i, win in enumerate(wins):
-            if self._is_process_free_move(win.process_name):
+            if self._is_window_free_move(win.hwnd, win.process_name):
                 results[i] = False
                 continue
 
@@ -2052,7 +2265,7 @@ class ZoneLockApp:
                 )
             self._debounced_save_last_session()
         elif any(
-            not ok and not self._is_process_free_move(wins[idx].process_name)
+            not ok and not self._is_window_free_move(wins[idx].hwnd, wins[idx].process_name)
             for idx, ok in enumerate(results)
         ):
             self.status_var.set(
@@ -2253,6 +2466,7 @@ class ZoneLockApp:
                 layout_frozen=self.layout_frozen_var.get(),
                 extra_ignored_hwnds=extra_ignored,
                 free_move_processes=self.free_move_processes,
+                free_move_hwnds=self.free_move_hwnds,
             )
             self._build_pill()
             self._sync_active_shields()
@@ -2315,7 +2529,7 @@ class ZoneLockApp:
             h
             for h in self.selected_hwnds
             if h not in self.window_map
-            or not self._is_process_free_move(self.window_map[h].process_name)
+            or not self._is_window_free_move(h, self.window_map[h].process_name)
         ]
         count = len(self.selected_hwnds)
         if count == 0:
@@ -3236,6 +3450,18 @@ class ZoneLockApp:
         self._last_session_trees_cache = trees_payload
         self._last_session_slots_cache = slots_payload
 
+        free_move_windows_payload: List[Dict[str, Any]] = []
+        for h in sorted(self.free_move_hwnds):
+            w_h = self.window_map.get(h)
+            if w_h is not None:
+                free_move_windows_payload.append(
+                    {
+                        "hwnd": int(h),
+                        "process_name": w_h.process_name,
+                        "title": w_h.title,
+                    }
+                )
+
         payload = {
             "version": SESSION_SCHEMA_VERSION,
             "monitor_mode": mon_mode,
@@ -3246,6 +3472,7 @@ class ZoneLockApp:
             "layout_frozen": bool(self.layout_frozen_var.get()),
             "show_floating_pill": bool(self.show_floating_pill_var.get()),
             "free_move_processes": sorted(self.free_move_processes),
+            "free_move_windows": free_move_windows_payload,
             "custom_screen_patterns": custom_pats,
             "shielded_monitor_devices": shielded_mon_devs,
             "was_locked": locked_flag,
@@ -3271,6 +3498,39 @@ class ZoneLockApp:
                 presets.sanitize_free_move_processes(data.get("free_move_processes", []))
             )
             self.lock_manager.set_free_move_processes(self.free_move_processes)
+
+            self.free_move_hwnds = set()
+            raw_fm_wins = data.get("free_move_windows", [])
+            if isinstance(raw_fm_wins, list):
+                matched_fm: Set[int] = set()
+                for item in raw_fm_wins:
+                    if not isinstance(item, dict):
+                        continue
+                    saved_hwnd = int(item.get("hwnd", 0) or 0)
+                    saved_proc = presets.normalize_process_name(
+                        str(item.get("process_name", ""))
+                    )
+                    saved_title = str(item.get("title", "")).strip()
+                    if saved_hwnd and saved_hwnd in self.window_map:
+                        w_live = self.window_map[saved_hwnd]
+                        if (
+                            not saved_proc
+                            or presets.normalize_process_name(w_live.process_name) == saved_proc
+                        ):
+                            matched_fm.add(saved_hwnd)
+                            continue
+                    if saved_proc and saved_title:
+                        for w_live in self.all_windows:
+                            if w_live.hwnd in matched_fm:
+                                continue
+                            if (
+                                presets.normalize_process_name(w_live.process_name) == saved_proc
+                                and w_live.title.strip() == saved_title
+                            ):
+                                matched_fm.add(w_live.hwnd)
+                                break
+                self.free_move_hwnds = matched_fm
+            self.lock_manager.set_free_move_hwnds(self.free_move_hwnds)
 
             mon_mode = str(data.get("monitor_mode", ""))
             if mon_mode == "span" and len(self.monitors) >= 2:
@@ -3364,7 +3624,8 @@ class ZoneLockApp:
             open_visible = [
                 w
                 for w in self.all_windows
-                if not w.is_minimized and not self._is_process_free_move(w.process_name)
+                if not w.is_minimized
+                and not self._is_window_free_move(w.hwnd, w.process_name)
             ]
             if not open_visible:
                 self._update_controls()
@@ -3661,6 +3922,17 @@ class ZoneLockApp:
 
 
 def main() -> None:
+    if "--install-autostart" in sys.argv:
+        if win32_api.is_running_as_admin():
+            win32_api.set_autostart_windows(True, as_admin=True)
+            presets.set_prefer_admin(True)
+        else:
+            win32_api.set_autostart_windows(True, as_admin=False)
+        return
+    if "--uninstall-autostart" in sys.argv:
+        win32_api.set_autostart_windows(False)
+        return
+
     win32_api.enable_dpi_awareness()
     mutex = win32_api.acquire_single_instance_mutex()
     if mutex is None:
@@ -3678,6 +3950,21 @@ def main() -> None:
         )
         root_tmp.destroy()
         return
+
+    no_elevate = "--no-elevate" in sys.argv
+    if win32_api.is_running_as_admin():
+        if presets.get_prefer_admin() is None:
+            presets.set_prefer_admin(True)
+        win32_api.sync_elevated_autostart_if_needed()
+    elif not no_elevate:
+        prefer_admin = presets.get_prefer_admin()
+        if prefer_admin is None or prefer_admin is True:
+            win32_api.release_single_instance_mutex(mutex)
+            if win32_api.restart_as_admin(preserve_minimized=True):
+                return
+            if prefer_admin is None:
+                presets.set_prefer_admin(False)
+            mutex = win32_api.acquire_single_instance_mutex()
 
     start_minimized = "--minimized" in sys.argv
     root = tk.Tk()

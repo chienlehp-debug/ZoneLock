@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ==========================================
-echo   ZoneLock v3.1 - Build Executable (PyInstaller)
+echo   ZoneLock v3.11 - Build Executable (PyInstaller)
 echo ==========================================
 
 REM Build tren o NTFS cuc bo de tranh loi cat cut file PE/PKG tren Google Drive (DriveFS)

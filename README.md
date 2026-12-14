@@ -1,4 +1,4 @@
-# ZoneLock (`v3.1`)
+# ZoneLock (`v3.11`)
 
 Tiện ích Windows quản lý chia vùng cửa sổ đa màn hình (Multi-Monitor Window Zoning), danh sách miễn trừ di chuyển tự do và lớp khóa chống thao tác nhầm (Read-Only Shield).
 
