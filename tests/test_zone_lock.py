@@ -3,6 +3,7 @@ import sys
 import tempfile
 import time
 import tkinter as tk
+from typing import Any, List, Tuple
 import unittest
 from unittest import mock
 
@@ -308,7 +309,7 @@ class TestPresetsAndWin32Helpers(unittest.TestCase):
 class TestLockManagerStateMachine(unittest.TestCase):
     def _make_lm(self):
         root = _FakeTkRoot()
-        events_log = []
+        events_log: List[Tuple[Any, ...]] = []
         lm = lock_manager.LockManager(
             tk_root=root,
             on_slot_hidden=lambda s: events_log.append(("hidden", s.slot_index)),
@@ -590,7 +591,7 @@ class TestAppMultiMonitorPresetAndEditIntegration(unittest.TestCase):
                  mock.patch.object(presets, "load_all_presets", return_value=[preset]), \
                  mock.patch.object(presets, "load_last_session", return_value=None), \
                  mock.patch.object(presets, "save_last_session"), \
-                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False: win32_api.MoveResult(h, True, actual_rect=r)), \
+                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False, **_kw: win32_api.MoveResult(h, True, actual_rect=r)), \
                  mock.patch.object(win32_api, "bring_windows_forward"), \
                  mock.patch.object(win32_api, "is_window_alive", return_value=True), \
                  mock.patch.object(win32_api, "is_window_minimized", return_value=False), \
@@ -628,8 +629,8 @@ class TestAppMultiMonitorPresetAndEditIntegration(unittest.TestCase):
                  mock.patch.object(presets, "load_all_presets", return_value=[]), \
                  mock.patch.object(presets, "load_last_session", return_value=None), \
                  mock.patch.object(presets, "save_last_session"), \
-                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False: win32_api.MoveResult(h, True, actual_rect=r)), \
-                 mock.patch.object(win32_api, "batch_move_windows_quick", side_effect=lambda items, border_cache=None: {h: win32_api.MoveResult(h, True, actual_rect=r) for h, r in items}), \
+                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False, **_kw: win32_api.MoveResult(h, True, actual_rect=r)), \
+                 mock.patch.object(win32_api, "batch_move_windows_quick", side_effect=lambda items, border_cache=None, **_kw: {h: win32_api.MoveResult(h, True, actual_rect=r) for h, r in items}), \
                  mock.patch.object(win32_api, "bring_windows_forward"), \
                  mock.patch.object(win32_api, "is_window_alive", return_value=True), \
                  mock.patch.object(win32_api, "is_window_minimized", return_value=False), \
@@ -682,7 +683,7 @@ class TestAppMultiMonitorPresetAndEditIntegration(unittest.TestCase):
             win_normal = win32_api.WindowInfo(301, 10, "notepad.exe", "", "Notepad", "Cls", False)
             win_admin = win32_api.WindowInfo(302, 11, "admin_tool.exe", "", "Admin Tool", "Cls", False)
 
-            def fake_move(hwnd, r, quick=False):
+            def fake_move(hwnd, r, quick=False, **_kw):
                 if hwnd == 302:
                     return win32_api.MoveResult(hwnd, False, "Cần chạy quyền Administrator (UIPI chặn)")
                 return win32_api.MoveResult(hwnd, True, actual_rect=r)
@@ -693,7 +694,7 @@ class TestAppMultiMonitorPresetAndEditIntegration(unittest.TestCase):
                  mock.patch.object(presets, "load_last_session", return_value=None), \
                  mock.patch.object(presets, "save_last_session"), \
                  mock.patch.object(win32_api, "move_window_exact", side_effect=fake_move), \
-                 mock.patch.object(win32_api, "batch_move_windows_quick", side_effect=lambda items, border_cache=None: {h: win32_api.MoveResult(h, True, actual_rect=r) for h, r in items}), \
+                 mock.patch.object(win32_api, "batch_move_windows_quick", side_effect=lambda items, border_cache=None, **_kw: {h: win32_api.MoveResult(h, True, actual_rect=r) for h, r in items}), \
                  mock.patch.object(win32_api, "bring_windows_forward"), \
                  mock.patch.object(win32_api, "is_window_alive", return_value=True), \
                  mock.patch.object(win32_api, "is_window_minimized", return_value=False), \
@@ -777,7 +778,7 @@ class TestAppMultiMonitorPresetAndEditIntegration(unittest.TestCase):
                  mock.patch.object(presets, "load_all_presets", return_value=[]), \
                  mock.patch.object(presets, "load_last_session", return_value=None), \
                  mock.patch.object(presets, "save_last_session", side_effect=lambda p: saved_payloads.append(p)), \
-                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False: win32_api.MoveResult(h, True, actual_rect=r)), \
+                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False, **_kw: win32_api.MoveResult(h, True, actual_rect=r)), \
                  mock.patch.object(win32_api, "bring_windows_forward"), \
                  mock.patch.object(win32_api, "is_window_alive", return_value=True), \
                  mock.patch.object(win32_api, "is_window_minimized", return_value=False), \
@@ -793,6 +794,7 @@ class TestAppMultiMonitorPresetAndEditIntegration(unittest.TestCase):
                     # Open Edit -> drag divider to ~70/30 -> click "Chỉ áp dụng" (lock=False)
                     app._open_edit_overlay_from_lock()
                     ov = app.edit_overlay
+                    assert ov is not None
                     layout_engine.apply_divider_drag(ov.dividers_by_mon[1][0], 1344, gap=0)
                     ov._finish(lock=False)
 
@@ -836,7 +838,7 @@ class TestAppMultiMonitorPresetAndEditIntegration(unittest.TestCase):
                  mock.patch.object(presets, "load_all_presets", return_value=[]), \
                  mock.patch.object(presets, "load_last_session", return_value=None), \
                  mock.patch.object(presets, "save_last_session"), \
-                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False: win32_api.MoveResult(h, True, actual_rect=r)), \
+                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False, **_kw: win32_api.MoveResult(h, True, actual_rect=r)), \
                  mock.patch.object(win32_api, "bring_windows_forward"), \
                  mock.patch.object(win32_api, "is_window_alive", return_value=True), \
                  mock.patch.object(win32_api, "is_window_minimized", return_value=False), \
@@ -852,6 +854,7 @@ class TestAppMultiMonitorPresetAndEditIntegration(unittest.TestCase):
 
                     app._open_edit_overlay_from_lock()
                     ov = app.edit_overlay
+                    assert ov is not None
                     ov._move_slot_to_monitor(1, 2)
                     ov._finish(lock=False)
 
@@ -889,8 +892,8 @@ class TestAppMultiMonitorPresetAndEditIntegration(unittest.TestCase):
                  mock.patch.object(presets, "upsert_preset", side_effect=fake_upsert), \
                  mock.patch.object(presets, "load_last_session", return_value=None), \
                  mock.patch.object(presets, "save_last_session", side_effect=lambda p: saved_payloads.append(p)), \
-                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False: win32_api.MoveResult(h, True, actual_rect=r)), \
-                 mock.patch.object(win32_api, "batch_move_windows_quick", side_effect=lambda items, border_cache=None: {h: win32_api.MoveResult(h, True, actual_rect=r) for h, r in items}), \
+                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False, **_kw: win32_api.MoveResult(h, True, actual_rect=r)), \
+                 mock.patch.object(win32_api, "batch_move_windows_quick", side_effect=lambda items, border_cache=None, **_kw: {h: win32_api.MoveResult(h, True, actual_rect=r) for h, r in items}), \
                  mock.patch.object(win32_api, "bring_windows_forward"), \
                  mock.patch.object(win32_api, "is_window_alive", return_value=True), \
                  mock.patch.object(win32_api, "is_window_minimized", return_value=False), \
@@ -990,7 +993,7 @@ class TestAppMultiMonitorPresetAndEditIntegration(unittest.TestCase):
                  mock.patch.object(presets, "load_all_presets", return_value=[]), \
                  mock.patch.object(presets, "load_last_session", return_value=session_data), \
                  mock.patch.object(presets, "save_last_session"), \
-                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False: win32_api.MoveResult(h, True, actual_rect=r)), \
+                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False, **_kw: win32_api.MoveResult(h, True, actual_rect=r)), \
                  mock.patch.object(win32_api, "bring_windows_forward"), \
                  mock.patch.object(win32_api, "is_window_alive", return_value=True), \
                  mock.patch.object(win32_api, "is_window_minimized", return_value=False), \
@@ -1026,8 +1029,8 @@ class TestAppMultiMonitorPresetAndEditIntegration(unittest.TestCase):
                  mock.patch.object(presets, "load_all_presets", return_value=[]), \
                  mock.patch.object(presets, "load_last_session", return_value=None), \
                  mock.patch.object(presets, "save_last_session"), \
-                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False: win32_api.MoveResult(h, True, actual_rect=r)), \
-                 mock.patch.object(win32_api, "batch_move_windows_quick", side_effect=lambda items, border_cache=None: {h: win32_api.MoveResult(h, True, actual_rect=r) for h, r in items}), \
+                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False, **_kw: win32_api.MoveResult(h, True, actual_rect=r)), \
+                 mock.patch.object(win32_api, "batch_move_windows_quick", side_effect=lambda items, border_cache=None, **_kw: {h: win32_api.MoveResult(h, True, actual_rect=r) for h, r in items}), \
                  mock.patch.object(win32_api, "bring_windows_forward"), \
                  mock.patch.object(win32_api, "is_window_alive", return_value=True), \
                  mock.patch.object(win32_api, "is_window_minimized", return_value=False), \
@@ -1095,7 +1098,7 @@ class TestAppMultiMonitorPresetAndEditIntegration(unittest.TestCase):
                 slots=[presets.PresetSlotRule(0, "a.exe", "", "A", False, main_mod.SPAN_MONITOR_TAG)],
             )
 
-            def fake_move(hwnd, r, quick=False):
+            def fake_move(hwnd, r, quick=False, **_kw):
                 if hwnd == 712:
                     return win32_api.MoveResult(hwnd, False, "Cần chạy quyền Administrator (UIPI chặn)")
                 return win32_api.MoveResult(hwnd, True, actual_rect=r)
@@ -1106,7 +1109,7 @@ class TestAppMultiMonitorPresetAndEditIntegration(unittest.TestCase):
                  mock.patch.object(presets, "load_last_session", return_value=None), \
                  mock.patch.object(presets, "save_last_session"), \
                  mock.patch.object(win32_api, "move_window_exact", side_effect=fake_move), \
-                 mock.patch.object(win32_api, "batch_move_windows_quick", side_effect=lambda items, border_cache=None: {h: win32_api.MoveResult(h, True, actual_rect=r) for h, r in items}), \
+                 mock.patch.object(win32_api, "batch_move_windows_quick", side_effect=lambda items, border_cache=None, **_kw: {h: win32_api.MoveResult(h, True, actual_rect=r) for h, r in items}), \
                  mock.patch.object(win32_api, "bring_windows_forward"), \
                  mock.patch.object(win32_api, "is_window_alive", return_value=True), \
                  mock.patch.object(win32_api, "is_window_minimized", return_value=False), \
@@ -1162,8 +1165,8 @@ class TestAppMultiMonitorPresetAndEditIntegration(unittest.TestCase):
                  mock.patch.object(presets, "load_all_presets", return_value=[]), \
                  mock.patch.object(presets, "load_last_session", return_value=None), \
                  mock.patch.object(presets, "save_last_session"), \
-                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False: win32_api.MoveResult(h, True, actual_rect=r)), \
-                 mock.patch.object(win32_api, "batch_move_windows_quick", side_effect=lambda items, border_cache=None: {h: win32_api.MoveResult(h, True, actual_rect=r) for h, r in items}), \
+                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False, **_kw: win32_api.MoveResult(h, True, actual_rect=r)), \
+                 mock.patch.object(win32_api, "batch_move_windows_quick", side_effect=lambda items, border_cache=None, **_kw: {h: win32_api.MoveResult(h, True, actual_rect=r) for h, r in items}), \
                  mock.patch.object(win32_api, "bring_windows_forward"), \
                  mock.patch.object(win32_api, "is_window_alive", return_value=True), \
                  mock.patch.object(win32_api, "is_window_minimized", return_value=False), \
@@ -1475,7 +1478,7 @@ class TestFreeMoveTrayAndV3Upgrades(unittest.TestCase):
         self.assertFalse(entries[2][2])
         self.assertIn("[Đang khóa]", entries[2][1])
 
-        events = []
+        events: List[Tuple[str, Any]] = []
         fake_root = _FakeTkRoot()
         tc = tray_icon.SystemTrayController(
             tk_root=fake_root,
@@ -1545,8 +1548,8 @@ class TestFreeMoveTrayAndV3Upgrades(unittest.TestCase):
                  mock.patch.object(presets, "load_all_presets", return_value=[]), \
                  mock.patch.object(presets, "load_last_session", return_value=None), \
                  mock.patch.object(presets, "save_last_session", side_effect=lambda p: saved_payloads.append(p)), \
-                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False: win32_api.MoveResult(h, True, actual_rect=r)), \
-                 mock.patch.object(win32_api, "batch_move_windows_quick", side_effect=lambda items, border_cache=None: {h: win32_api.MoveResult(h, True, actual_rect=r) for h, r in items}), \
+                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False, **_kw: win32_api.MoveResult(h, True, actual_rect=r)), \
+                 mock.patch.object(win32_api, "batch_move_windows_quick", side_effect=lambda items, border_cache=None, **_kw: {h: win32_api.MoveResult(h, True, actual_rect=r) for h, r in items}), \
                  mock.patch.object(win32_api, "bring_windows_forward"), \
                  mock.patch.object(win32_api, "is_window_alive", return_value=True), \
                  mock.patch.object(win32_api, "is_window_minimized", return_value=False), \
@@ -1654,7 +1657,7 @@ class TestFreeMoveTrayAndV3Upgrades(unittest.TestCase):
                  mock.patch.object(presets, "load_all_presets", return_value=[]), \
                  mock.patch.object(presets, "load_last_session", return_value=session_data), \
                  mock.patch.object(presets, "save_last_session"), \
-                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False: win32_api.MoveResult(h, True, actual_rect=r)), \
+                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False, **_kw: win32_api.MoveResult(h, True, actual_rect=r)), \
                  mock.patch.object(win32_api, "bring_windows_forward"), \
                  mock.patch.object(win32_api, "is_window_alive", return_value=True), \
                  mock.patch.object(win32_api, "is_window_minimized", return_value=False), \
@@ -1729,8 +1732,8 @@ class TestFreeMoveTrayAndV3Upgrades(unittest.TestCase):
                  mock.patch.object(presets, "load_all_presets", return_value=[]), \
                  mock.patch.object(presets, "load_last_session", return_value=None), \
                  mock.patch.object(presets, "save_last_session"), \
-                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False: win32_api.MoveResult(h, True, actual_rect=r)), \
-                 mock.patch.object(win32_api, "batch_move_windows_quick", side_effect=lambda items, border_cache=None: {h: win32_api.MoveResult(h, True, actual_rect=r) for h, r in items}), \
+                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False, **_kw: win32_api.MoveResult(h, True, actual_rect=r)), \
+                 mock.patch.object(win32_api, "batch_move_windows_quick", side_effect=lambda items, border_cache=None, **_kw: {h: win32_api.MoveResult(h, True, actual_rect=r) for h, r in items}), \
                  mock.patch.object(win32_api, "bring_windows_forward"), \
                  mock.patch.object(win32_api, "is_window_alive", return_value=True), \
                  mock.patch.object(win32_api, "is_window_minimized", return_value=False), \
@@ -1750,7 +1753,7 @@ class TestFreeMoveTrayAndV3Upgrades(unittest.TestCase):
                     # Tắt Tự do cho Zalo -> khôi phục đúng tỉ lệ 30% bên phải
                     app.toggle_free_move_process("Zalo.exe")
                     zalo_slot = next(s for s in app.lock_manager.slots.values() if s.hwnd == 962)
-                    self.assertAlmostEqual(zalo_slot.rect.width, int(round(1920 * 0.30)), delta=2)
+                    self.assertAlmostEqual(zalo_slot.rect.width, round(1920 * 0.30), delta=2)
 
                     # Bật lại Tự do khi đã mở khóa rồi click trực tiếp vào cột Khóa -> tự gỡ Tự do
                     app.unlock_all(silent=True)
@@ -1795,6 +1798,698 @@ class TestFreeMoveTrayAndV3Upgrades(unittest.TestCase):
                     self._cleanup_app(app)
         finally:
             root.destroy()
+
+
+class TestStabilityAndBugFixes(unittest.TestCase):
+    def test_layout_frozen_does_not_block_auto_add(self) -> None:
+        root = _FakeTkRoot()
+        added: List[int] = []
+        lm = lock_manager.LockManager(
+            tk_root=root,
+            on_slot_hidden=lambda s: None,
+            on_slot_unhidden=lambda s: None,
+            on_slot_closed=lambda s: None,
+            on_slot_maximized=lambda s: None,
+            on_slot_unmaximized=lambda s: None,
+            on_slot_resized=lambda s, r, live: None,
+            on_slot_moved_monitor=lambda s, r: False,
+            on_new_window_opened=lambda w: added.append(w.hwnd) or True,
+            on_panic_unlock=lambda: None,
+            on_status=lambda m: None,
+        )
+        lm.active = True
+        lm.auto_add_enabled = True
+        lm.layout_frozen = True
+        lm._pending_candidates[3001] = (0.0, 9999999999.0)
+        new_win = win32_api.WindowInfo(3001, 10, "notepad.exe", "", "Untitled", "Notepad", False)
+        with mock.patch.object(win32_api, "inspect_window_candidate", return_value=("READY", new_win)):
+            lm._flush_pending_candidates()
+        self.assertEqual(added, [3001])
+
+        lm._last_new_scan_at = 0.0
+        scanned_win = win32_api.WindowInfo(3002, 11, "calc.exe", "", "Calc", "ApplicationFrameWindow", False)
+        with mock.patch.object(win32_api, "scan_open_windows", return_value=[scanned_win]):
+            lm._scan_for_newly_opened_windows()
+        self.assertIn(3002, lm._pending_candidates)
+
+    def test_min_size_clamped_window_does_not_trigger_phantom_live_resize(self) -> None:
+        root = _FakeTkRoot()
+        resized: List[int] = []
+        lm = lock_manager.LockManager(
+            tk_root=root,
+            on_slot_hidden=lambda s: None,
+            on_slot_unhidden=lambda s: None,
+            on_slot_closed=lambda s: None,
+            on_slot_maximized=lambda s: None,
+            on_slot_unmaximized=lambda s: None,
+            on_slot_resized=lambda s, r, live: resized.append(s.slot_index),
+            on_slot_moved_monitor=lambda s, r: False,
+            on_new_window_opened=lambda w: True,
+            on_panic_unlock=lambda: None,
+            on_status=lambda m: None,
+        )
+        lm.active = True
+        slot = lock_manager.LockedSlot(
+            slot_index=0,
+            rect=win32_api.Rect(0, 0, 400, 1000),
+            hwnd=4001,
+            process_name="settings.exe",
+            exe_path="",
+            title="Settings",
+            state="ACTIVE",
+        )
+        clamped = win32_api.Rect(0, 0, 500, 1000)
+        slot.record_move_result(win32_api.MoveResult(4001, True, min_size_warning=True, actual_rect=clamped))
+        lm.add_slot(slot)
+        lm._queue.put(("LOC", 4001))
+        with mock.patch.object(win32_api, "is_left_mouse_down", return_value=True), \
+             mock.patch.object(win32_api, "is_window_alive", return_value=True), \
+             mock.patch.object(win32_api, "is_window_minimized", return_value=False), \
+             mock.patch.object(win32_api, "is_window_effectively_visible", return_value=True), \
+             mock.patch.object(win32_api, "is_window_maximized", return_value=False), \
+             mock.patch.object(win32_api, "is_same_monitor_for_window_and_rect", return_value=True), \
+             mock.patch.object(win32_api, "get_extended_frame_rect", return_value=clamped):
+            lm._process_events()
+        self.assertEqual(resized, [])
+
+    def test_enforce_stall_backoff_and_polling_survives_exceptions(self) -> None:
+        root = _FakeTkRoot()
+        lm = lock_manager.LockManager(
+            tk_root=root,
+            on_slot_hidden=lambda s: None,
+            on_slot_unhidden=lambda s: None,
+            on_slot_closed=lambda s: None,
+            on_slot_maximized=lambda s: None,
+            on_slot_unmaximized=lambda s: None,
+            on_slot_resized=lambda s, r, live: None,
+            on_slot_moved_monitor=lambda s, r: False,
+            on_new_window_opened=lambda w: True,
+            on_panic_unlock=lambda: None,
+            on_status=lambda m: None,
+        )
+        lm.active = True
+        slot = lock_manager.LockedSlot(
+            slot_index=0,
+            rect=win32_api.Rect(0, 0, 800, 600),
+            hwnd=4100,
+            process_name="stubborn.exe",
+            exe_path="",
+            title="Stubborn",
+            state="ACTIVE",
+        )
+        stuck = win32_api.Rect(10, 10, 810, 610)
+        for _ in range(3):
+            slot.record_move_result(win32_api.MoveResult(4100, True, actual_rect=stuck))
+        self.assertGreater(slot._enforce_backoff_until, time.monotonic())
+
+        # Exception inside _process_events must still reschedule root.after
+        lm._queue.put(("LOC", 4100))
+        lm.add_slot(slot)
+        scheduled_before = len(root.scheduled)
+        with mock.patch.object(win32_api, "is_left_mouse_down", side_effect=RuntimeError("boom")), \
+             mock.patch.object(presets, "log_error"):
+            lm._process_events()
+        self.assertGreater(len(root.scheduled), scheduled_before)
+
+        # Exception inside tray _poll_queue must still reschedule root.after
+        def _boom() -> None:
+            raise RuntimeError("tray boom")
+
+        tc = tray_icon.SystemTrayController(
+            tk_root=root,
+            on_show=_boom,
+            on_edit=lambda: None,
+            on_unlock=lambda: None,
+            on_exit=lambda: None,
+            on_display_change=lambda: None,
+        )
+        tc._running = True
+        tc._queue.put("SHOW")
+        tray_before = len(root.scheduled)
+        with mock.patch.object(presets, "log_error"):
+            tc._poll_queue()
+        self.assertGreater(len(root.scheduled), tray_before)
+
+    def test_transient_ignore_expires_for_slow_starting_apps(self) -> None:
+        root = _FakeTkRoot()
+        lm = lock_manager.LockManager(
+            tk_root=root,
+            on_slot_hidden=lambda s: None,
+            on_slot_unhidden=lambda s: None,
+            on_slot_closed=lambda s: None,
+            on_slot_maximized=lambda s: None,
+            on_slot_unmaximized=lambda s: None,
+            on_slot_resized=lambda s, r, live: None,
+            on_slot_moved_monitor=lambda s, r: False,
+            on_new_window_opened=lambda w: True,
+            on_panic_unlock=lambda: None,
+            on_status=lambda m: None,
+        )
+        lm.active = True
+        lm.auto_add_enabled = True
+        lm._pending_candidates[5100] = (0.0, 9999999999.0)
+        with mock.patch.object(win32_api, "inspect_window_candidate", return_value=("IGNORE", None)), \
+             mock.patch.object(win32_api, "is_window_alive", return_value=True), \
+             mock.patch.object(win32_api, "is_window_minimized", return_value=False):
+            lm._flush_pending_candidates()
+        self.assertNotIn(5100, lm._known_ignored_hwnds)
+        self.assertIn(5100, lm._transient_ignored)
+
+    def test_presets_corrupt_json_never_overwrites_existing_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p_file = os.path.join(tmp, "presets.json")
+            with open(p_file, "w", encoding="utf-8") as f:
+                f.write("{corrupt json")
+            with mock.patch.object(presets, "get_presets_file_path", return_value=p_file), \
+                 mock.patch.object(presets, "log_error"):
+                loaded, ok = presets.load_all_presets_checked()
+                self.assertFalse(ok)
+                self.assertEqual(loaded, [])
+                new_p = presets.WorkspacePreset("Safe", "DISPLAY1", 0, layout_engine.LeafNode(0), [])
+                presets.upsert_preset(new_p)
+                presets.delete_preset("Safe")
+            with open(p_file, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), "{corrupt json")
+
+            # NaN/negative weights must sanitize cleanly
+            tree = presets.deserialize_tree({
+                "type": "split",
+                "orientation": "H",
+                "weights": [float("nan"), -2.0],
+                "children": [
+                    {"type": "leaf", "slot_index": 0},
+                    {"type": "leaf", "slot_index": 1},
+                ],
+            })
+            assert isinstance(tree, layout_engine.SplitNode)
+            self.assertEqual(tree.weights, [0.5, 0.5])
+
+    def test_renumbered_monitors_and_corrupt_session_and_display_remap(self) -> None:
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            # Current monitors are DISPLAY2 (primary, index 1) and DISPLAY1 (secondary, index 2)
+            mon1 = win32_api.MonitorInfo(
+                1, 1, r"\\.\DISPLAY2", win32_api.Rect(0, 0, 1920, 1200), win32_api.Rect(0, 0, 1920, 1170), True, 100
+            )
+            mon2 = win32_api.MonitorInfo(
+                2, 2, r"\\.\DISPLAY1", win32_api.Rect(-1920, 0, 0, 1200), win32_api.Rect(-1920, 0, 0, 1170), False, 100
+            )
+            preset_renumbered = presets.WorkspacePreset(
+                name="Preset 1",
+                monitor_device=main_mod.MULTI_MONITOR_TAG,
+                gap=0,
+                tree=layout_engine.LeafNode(0),
+                monitor_trees={
+                    r"\\.\DISPLAY28": layout_engine.LeafNode(0),
+                    r"\\.\DISPLAY27": layout_engine.SplitNode(
+                        "H", [0.6, 0.4], [layout_engine.LeafNode(1), layout_engine.LeafNode(2)]
+                    ),
+                },
+                slots=[
+                    presets.PresetSlotRule(0, "SketchUp.exe", "", "SKP", False, r"\\.\DISPLAY28"),
+                    presets.PresetSlotRule(1, "msedge.exe", "", "Edge", False, r"\\.\DISPLAY27"),
+                    presets.PresetSlotRule(2, "Zalo.exe", "", "Zalo", False, r"\\.\DISPLAY27"),
+                ],
+            )
+            wins = [
+                win32_api.WindowInfo(601, 1, "SketchUp.exe", "", "SKP", "Cls", False),
+                win32_api.WindowInfo(602, 2, "msedge.exe", "", "Edge", "Cls", False),
+                win32_api.WindowInfo(603, 3, "Zalo.exe", "", "Zalo", "Cls", False),
+            ]
+            corrupt_session = {
+                "gap": "not_a_number",
+                "layout_frozen": True,
+                "auto_add": True,
+                "was_locked": False,
+                "monitor_trees": {},
+                "slots": [{"slot_index": None, "process_name": "bad.exe"}],
+            }
+            with mock.patch.object(win32_api, "enumerate_monitors", return_value=[mon1, mon2]), \
+                 mock.patch.object(win32_api, "scan_open_windows", return_value=wins), \
+                 mock.patch.object(presets, "load_all_presets", return_value=[preset_renumbered]), \
+                 mock.patch.object(presets, "load_last_session", return_value=corrupt_session), \
+                 mock.patch.object(presets, "save_last_session"), \
+                 mock.patch.object(presets, "log_error"), \
+                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False, **_kw: win32_api.MoveResult(h, True, actual_rect=r)), \
+                 mock.patch.object(win32_api, "batch_move_windows_quick", side_effect=lambda items, border_cache=None, **_kw: {h: win32_api.MoveResult(h, True, actual_rect=r) for h, r in items}), \
+                 mock.patch.object(win32_api, "bring_windows_forward"), \
+                 mock.patch.object(win32_api, "is_window_alive", return_value=True), \
+                 mock.patch.object(win32_api, "is_window_minimized", return_value=False), \
+                 mock.patch.object(win32_api, "is_window_effectively_visible", return_value=True), \
+                 mock.patch.object(win32_api, "is_window_maximized", return_value=False):
+                app = None
+                try:
+                    app = main_mod.ZoneLockApp(root, start_minimized=True)
+                    # Corrupt session did NOT crash startup
+                    self.assertEqual(app.gap_var.get(), "0")
+                    self.assertTrue(app.layout_frozen_var.get())
+                    self.assertTrue(app.auto_add_var.get())
+
+                    # Loading preset with renumbered DISPLAY28/DISPLAY27 stays split across 2 monitors!
+                    app.saved_preset_var.set("Preset 1")
+                    app.load_and_lock_preset()
+                    self.assertEqual(app.slot_monitor_map[0], 1)
+                    self.assertEqual(app.slot_monitor_map[1], 2)
+                    self.assertEqual(app.slot_monitor_map[2], 2)
+
+                    # Monitor index swap in _apply_display_change preserves trees by device_name
+                    swapped1 = win32_api.MonitorInfo(
+                        1, 1, r"\\.\DISPLAY1", mon2.full_rect, mon2.work_area, True, 100
+                    )
+                    swapped2 = win32_api.MonitorInfo(
+                        2, 2, r"\\.\DISPLAY2", mon1.full_rect, mon1.work_area, False, 100
+                    )
+                    with mock.patch.object(win32_api, "enumerate_monitors", return_value=[swapped1, swapped2]):
+                        app._apply_display_change()
+                    self.assertEqual(app.slot_monitor_map[0], 2)
+                    self.assertEqual(app.slot_monitor_map[1], 1)
+                    self.assertEqual(app.slot_monitor_map[2], 1)
+
+                    # unlock_all destroys any active edit_overlay (fixes Panic Unlock stuck overlay)
+                    app.layout_frozen_var.set(False)
+                    app._open_edit_overlay_from_lock()
+                    self.assertIsNotNone(app.edit_overlay)
+                    app.unlock_all(silent=True)
+                    self.assertIsNone(app.edit_overlay)
+                finally:
+                    TestAppMultiMonitorPresetAndEditIntegration._cleanup_app(app)
+        finally:
+            root.destroy()
+
+    def test_open_divider_editor_snapshots_selected_hwnds(self) -> None:
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            mon1 = win32_api.MonitorInfo(
+                1, 1, "DISPLAY1", win32_api.Rect(0, 0, 1920, 1080), win32_api.Rect(0, 0, 1920, 1040), True, 100
+            )
+            wins = [
+                win32_api.WindowInfo(701, 1, "a.exe", "", "A", "Cls", False),
+                win32_api.WindowInfo(702, 2, "b.exe", "", "B", "Cls", False),
+            ]
+            with mock.patch.object(win32_api, "enumerate_monitors", return_value=[mon1]), \
+                 mock.patch.object(win32_api, "scan_open_windows", return_value=wins), \
+                 mock.patch.object(presets, "load_all_presets", return_value=[]), \
+                 mock.patch.object(presets, "load_last_session", return_value=None), \
+                 mock.patch.object(presets, "save_last_session"), \
+                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False, **_kw: win32_api.MoveResult(h, True, actual_rect=r)), \
+                 mock.patch.object(win32_api, "bring_windows_forward"), \
+                 mock.patch.object(win32_api, "is_window_alive", return_value=True), \
+                 mock.patch.object(win32_api, "is_window_minimized", return_value=False), \
+                 mock.patch.object(win32_api, "is_window_effectively_visible", return_value=True), \
+                 mock.patch.object(win32_api, "is_window_maximized", return_value=False):
+                app = None
+                try:
+                    app = main_mod.ZoneLockApp(root, start_minimized=True)
+                    app.selected_hwnds = [701, 702]
+                    app.open_divider_editor()
+                    ov = app.edit_overlay
+                    assert ov is not None
+                    # Mutating selected_hwnds while overlay is open must NOT crash confirm!
+                    app.selected_hwnds = []
+                    ov._finish(lock=False)
+                    self.assertEqual(app.selected_hwnds, [701, 702])
+                finally:
+                    TestAppMultiMonitorPresetAndEditIntegration._cleanup_app(app)
+        finally:
+            root.destroy()
+
+    def test_start_lock_respects_startup_grace_for_slow_restoring_maximized_window(self) -> None:
+        root = _FakeTkRoot()
+        lm = lock_manager.LockManager(
+            tk_root=root,
+            on_slot_hidden=lambda s: None,
+            on_slot_unhidden=lambda s: None,
+            on_slot_closed=lambda s: None,
+            on_slot_maximized=lambda s: None,
+            on_slot_unmaximized=lambda s: None,
+            on_slot_resized=lambda s, r, live: None,
+            on_slot_moved_monitor=lambda s, r: False,
+            on_new_window_opened=lambda w: True,
+            on_panic_unlock=lambda: None,
+            on_status=lambda m: None,
+        )
+        slot = lock_manager.LockedSlot(
+            slot_index=0,
+            rect=win32_api.Rect(0, 0, 960, 1080),
+            hwnd=8801,
+            process_name="edge.exe",
+            exe_path="",
+            title="Edge",
+            state="ACTIVE",
+            startup_grace_until=time.monotonic() + 5.0,
+        )
+        with mock.patch.object(win32_api, "scan_open_windows", return_value=[]), \
+             mock.patch.object(win32_api, "is_window_alive", return_value=True), \
+             mock.patch.object(win32_api, "is_window_minimized", return_value=False), \
+             mock.patch.object(win32_api, "is_window_effectively_visible", return_value=True), \
+             mock.patch.object(win32_api, "is_window_maximized", return_value=True), \
+             mock.patch.object(lock_manager, "_WinEventHookThread") as m_thr:
+            m_thr.return_value.hotkey_ok = True
+            lm.start_lock([slot])
+            self.assertEqual(slot.state, "ACTIVE")
+            lm.stop_lock()
+
+    def test_manual_drag_cross_monitor_allowed_when_layout_frozen(self) -> None:
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            mon1 = win32_api.MonitorInfo(
+                1, 1, r"\\.\DISPLAY2", win32_api.Rect(0, 0, 1920, 1200), win32_api.Rect(0, 0, 1920, 1170), True, 100
+            )
+            mon2 = win32_api.MonitorInfo(
+                2, 2, r"\\.\DISPLAY1", win32_api.Rect(-1920, 0, 0, 1200), win32_api.Rect(-1920, 0, 0, 1170), False, 100
+            )
+            wins = [
+                win32_api.WindowInfo(9101, 1, "a.exe", "", "A", "Cls", False),
+                win32_api.WindowInfo(9102, 2, "b.exe", "", "B", "Cls", False),
+            ]
+            dropped_on_mon2 = win32_api.Rect(-1500, 100, -500, 900)
+            with mock.patch.object(win32_api, "enumerate_monitors", return_value=[mon1, mon2]), \
+                 mock.patch.object(win32_api, "scan_open_windows", return_value=wins), \
+                 mock.patch.object(presets, "load_all_presets", return_value=[]), \
+                 mock.patch.object(presets, "load_last_session", return_value=None), \
+                 mock.patch.object(presets, "save_last_session"), \
+                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False, **_kw: win32_api.MoveResult(h, True, actual_rect=r)), \
+                 mock.patch.object(win32_api, "batch_move_windows_quick", side_effect=lambda items, border_cache=None, **_kw: {h: win32_api.MoveResult(h, True, actual_rect=r) for h, r in items}), \
+                 mock.patch.object(win32_api, "bring_windows_forward"), \
+                 mock.patch.object(win32_api, "is_window_alive", return_value=True), \
+                 mock.patch.object(win32_api, "is_window_minimized", return_value=False), \
+                 mock.patch.object(win32_api, "is_window_effectively_visible", return_value=True), \
+                 mock.patch.object(win32_api, "is_window_maximized", return_value=False), \
+                 mock.patch.object(win32_api, "get_extended_frame_rect", return_value=dropped_on_mon2):
+                app = None
+                try:
+                    app = main_mod.ZoneLockApp(root, start_minimized=True)
+                    app.monitor_var.set(mon1.display_label)
+                    app._on_monitor_mode_changed()
+                    app.layout_frozen_var.set(True)
+                    app.selected_hwnds = [9101, 9102]
+                    app.apply_tiling(lock=True)
+
+                    app.lock_manager._finish_user_drag(9102)
+                    self.assertEqual(app.slot_monitor_map[0], 1)
+                    self.assertEqual(app.slot_monitor_map[1], 2)
+                    self.assertEqual(app.hwnd_monitor_map[9102], 2)
+                    self.assertTrue(app._is_multi_monitor_mode())
+                finally:
+                    TestAppMultiMonitorPresetAndEditIntegration._cleanup_app(app)
+        finally:
+            root.destroy()
+
+    def test_manual_drag_swap_within_same_monitor_even_when_frozen(self) -> None:
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            mon1 = win32_api.MonitorInfo(
+                1, 1, r"\\.\DISPLAY1", win32_api.Rect(0, 0, 1920, 1080), win32_api.Rect(0, 0, 1920, 1040), True, 100
+            )
+            wins = [
+                win32_api.WindowInfo(9201, 1, "left.exe", "", "Left", "Cls", False),
+                win32_api.WindowInfo(9202, 2, "right.exe", "", "Right", "Cls", False),
+            ]
+            with mock.patch.object(win32_api, "enumerate_monitors", return_value=[mon1]), \
+                 mock.patch.object(win32_api, "scan_open_windows", return_value=wins), \
+                 mock.patch.object(presets, "load_all_presets", return_value=[]), \
+                 mock.patch.object(presets, "load_last_session", return_value=None), \
+                 mock.patch.object(presets, "save_last_session"), \
+                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False, **_kw: win32_api.MoveResult(h, True, actual_rect=r)), \
+                 mock.patch.object(win32_api, "batch_move_windows_quick", side_effect=lambda items, border_cache=None, **_kw: {h: win32_api.MoveResult(h, True, actual_rect=r) for h, r in items}), \
+                 mock.patch.object(win32_api, "bring_windows_forward"), \
+                 mock.patch.object(win32_api, "is_window_alive", return_value=True), \
+                 mock.patch.object(win32_api, "is_window_minimized", return_value=False), \
+                 mock.patch.object(win32_api, "is_window_effectively_visible", return_value=True), \
+                 mock.patch.object(win32_api, "is_window_maximized", return_value=False):
+                app = None
+                try:
+                    app = main_mod.ZoneLockApp(root, start_minimized=True)
+                    app.layout_frozen_var.set(True)
+                    app.selected_hwnds = [9201, 9202]
+                    app.preset_var.set("Chính - Phụ ngang (70 / 30)")
+                    app.apply_tiling(lock=True)
+
+                    slot_a = app.lock_manager.slots[0]
+                    slot_b = app.lock_manager.slots[1]
+                    orig_a_rect = win32_api.Rect(slot_a.rect.left, slot_a.rect.top, slot_a.rect.right, slot_a.rect.bottom)
+                    orig_b_rect = win32_api.Rect(slot_b.rect.left, slot_b.rect.top, slot_b.rect.right, slot_b.rect.bottom)
+
+                    # 1) Small nudge (<24px) must NOT swap
+                    nudge_rect = win32_api.Rect(10, 5, orig_a_rect.width + 10, orig_a_rect.height + 5)
+                    with mock.patch.object(win32_api, "get_extended_frame_rect", return_value=nudge_rect), \
+                         mock.patch.object(win32_api, "get_cursor_pos", return_value=(orig_b_rect.left + 100, 200)):
+                        app.lock_manager._finish_user_drag(9201)
+                    self.assertEqual(slot_a.rect.left, orig_a_rect.left)
+
+                    # 2) Pure resize (>24px width change) must NOT swap
+                    resized_rect = win32_api.Rect(100, 0, orig_a_rect.width, orig_a_rect.height)
+                    with mock.patch.object(win32_api, "get_extended_frame_rect", return_value=resized_rect), \
+                         mock.patch.object(win32_api, "get_cursor_pos", return_value=(orig_b_rect.left + 100, 200)):
+                        app.lock_manager._finish_user_drag(9201)
+                    self.assertEqual(slot_a.rect.left, orig_a_rect.left)
+
+                    # 3) Real drag onto slot B swaps both positions while preserving 70/30 ratio!
+                    dragged_rect = win32_api.Rect(1000, 20, 1000 + orig_a_rect.width, 20 + orig_a_rect.height)
+                    with mock.patch.object(win32_api, "get_extended_frame_rect", return_value=dragged_rect), \
+                         mock.patch.object(win32_api, "get_cursor_pos", return_value=(orig_b_rect.left + 100, 200)):
+                        app.lock_manager._finish_user_drag(9201)
+                    self.assertEqual(slot_b.rect, orig_a_rect)
+                    self.assertEqual(slot_a.rect, orig_b_rect)
+                finally:
+                    TestAppMultiMonitorPresetAndEditIntegration._cleanup_app(app)
+        finally:
+            root.destroy()
+
+    def test_min_size_rebalance_and_bounds_clamp_prevent_cross_monitor_overflow(self) -> None:
+        # 1) Exact real-world scenario: DISPLAY1 [-1920, 0, 0, 1170] with 3 horizontal columns 50/25/25
+        area = win32_api.Rect(-1920, 0, 0, 1170)
+        tree = layout_engine.SplitNode(
+            "H",
+            [0.50, 0.25, 0.25],
+            [layout_engine.LeafNode(0), layout_engine.LeafNode(1), layout_engine.LeafNode(2)],
+        )
+        mins = {0: (500, 300), 1: (552, 681), 2: (502, 401)}
+        rects, _ = layout_engine.compute_tree_layout(tree, area, gap=0, min_sizes=mins)
+        self.assertEqual(rects[0].width, 866)
+        self.assertEqual(rects[1].width, 552)
+        self.assertEqual(rects[2].width, 502)
+        self.assertEqual(rects[0].right, rects[1].left)
+        self.assertEqual(rects[1].right, rects[2].left)
+        self.assertEqual(rects[2].right, 0)
+        # Original tree weights stay untouched
+        self.assertEqual(tree.weights, [0.50, 0.25, 0.25])
+
+        # 2) Vertical overflow (Zalo min_h=681 on 1170px tall screen split 50/50)
+        v_tree = layout_engine.SplitNode("V", [0.5, 0.5], [layout_engine.LeafNode(0), layout_engine.LeafNode(1)])
+        v_rects, _ = layout_engine.compute_tree_layout(v_tree, area, gap=0, min_sizes={0: (0, 300), 1: (0, 681)})
+        self.assertEqual(v_rects[0].height, 489)
+        self.assertEqual(v_rects[1].height, 681)
+        self.assertEqual(v_rects[1].bottom, 1170)
+
+        # 3) Impossible total min_w > screen width: clamp_rect_to_bounds & LockedSlot avoid overflow + loop
+        clamped = win32_api.clamp_rect_to_bounds(win32_api.Rect(-400, 0, 0, 1170), 502, 1170, area)
+        self.assertEqual(clamped, win32_api.Rect(-502, 0, 0, 1170))
+        slot = lock_manager.LockedSlot(
+            slot_index=2,
+            rect=win32_api.Rect(-400, 0, 0, 1170),
+            hwnd=999,
+            process_name="Antigravity.exe",
+            exe_path="",
+            title="AG",
+            state="ACTIVE",
+            bounds=area,
+        )
+        slot.record_move_result(win32_api.MoveResult(999, True, min_size_warning=True, actual_rect=clamped))
+        self.assertEqual(slot.effective_min_w, 502)
+        self.assertEqual(slot.expected_rect(), clamped)
+        self.assertEqual(slot._enforce_stall_count, 0)
+
+        root = _FakeTkRoot()
+        lm = lock_manager.LockManager(
+            tk_root=root,
+            on_slot_hidden=lambda s: None,
+            on_slot_unhidden=lambda s: None,
+            on_slot_closed=lambda s: None,
+            on_slot_maximized=lambda s: None,
+            on_slot_unmaximized=lambda s: None,
+            on_slot_resized=lambda s, r, live: None,
+            on_slot_moved_monitor=lambda s, r: False,
+            on_new_window_opened=lambda w: True,
+            on_panic_unlock=lambda: None,
+            on_status=lambda m: None,
+        )
+        with mock.patch.object(win32_api, "is_window_alive", return_value=True), \
+             mock.patch.object(win32_api, "is_window_minimized", return_value=False), \
+             mock.patch.object(win32_api, "is_window_effectively_visible", return_value=True), \
+             mock.patch.object(win32_api, "is_window_maximized", return_value=False), \
+             mock.patch.object(win32_api, "get_extended_frame_rect", return_value=clamped), \
+             mock.patch.object(win32_api, "move_window_exact") as m_mv:
+            lm._enforce_slot_rect(slot, force=False)
+            m_mv.assert_not_called()
+
+    def test_move_window_exact_clamps_overflow_into_bounds(self) -> None:
+        bounds = win32_api.Rect(-1920, 0, 0, 1170)
+        target = win32_api.Rect(-400, 0, 0, 1170)
+        overflow_ext = win32_api.Rect(-400, 0, 102, 1170)
+        clamped_ext = win32_api.Rect(-502, 0, 0, 1170)
+        swp_calls: List[Tuple[int, int, int, int]] = []
+
+        def fake_swp(hwnd, x, y, w, h, flags):
+            swp_calls.append((x, y, w, h))
+            return (True, "")
+
+        def fake_dwm(_hwnd, _attr, ptr, _sz):
+            obj = win32_api.ctypes.cast(ptr, win32_api.ctypes.POINTER(win32_api.wintypes.RECT)).contents
+            obj.left, obj.top, obj.right, obj.bottom = overflow_ext.left, overflow_ext.top, overflow_ext.right, overflow_ext.bottom
+            return 0
+
+        with mock.patch.object(win32_api.user32, "IsWindow", return_value=True), \
+             mock.patch.object(win32_api.user32, "IsIconic", return_value=False), \
+             mock.patch.object(win32_api.user32, "IsZoomed", return_value=False), \
+             mock.patch.object(win32_api.user32, "MonitorFromWindow", return_value=1), \
+             mock.patch.object(win32_api.user32, "MonitorFromRect", return_value=1), \
+             mock.patch.object(win32_api, "_get_invisible_border_offsets", return_value=(7, 0, 7, 7)), \
+             mock.patch.object(win32_api, "_set_window_pos_checked", side_effect=fake_swp), \
+             mock.patch.object(win32_api.dwmapi, "DwmGetWindowAttribute", side_effect=fake_dwm), \
+             mock.patch.object(win32_api, "get_extended_frame_rect", return_value=clamped_ext):
+            res = win32_api.move_window_exact(1234, target, bounds=bounds)
+
+        self.assertTrue(res.success)
+        self.assertTrue(res.min_size_warning)
+        self.assertEqual(res.actual_rect, clamped_ext)
+        self.assertEqual(len(swp_calls), 2)
+        self.assertEqual(swp_calls[-1], (-502 - 7, 0, 502 + 14, 1170 + 7))
+
+    def test_free_move_individual_window_and_split_from_process_free_move(self) -> None:
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            mon1 = win32_api.MonitorInfo(
+                1, 1, r"\\.\DISPLAY1", win32_api.Rect(0, 0, 1920, 1080), win32_api.Rect(0, 0, 1920, 1040), True, 100
+            )
+            w_e1 = win32_api.WindowInfo(1001, 10, "msedge.exe", "", "Gemini", "Cls", False)
+            w_e2 = win32_api.WindowInfo(1002, 10, "msedge.exe", "", "MakerWorld", "Cls", False)
+            w_su = win32_api.WindowInfo(1003, 11, "SketchUp.exe", "", "Model", "Cls", False)
+            saved_payloads: List[dict[str, Any]] = []
+
+            with mock.patch.object(win32_api, "enumerate_monitors", return_value=[mon1]), \
+                 mock.patch.object(win32_api, "scan_open_windows", return_value=[w_e1, w_e2, w_su]), \
+                 mock.patch.object(presets, "load_all_presets", return_value=[]), \
+                 mock.patch.object(presets, "load_last_session", return_value=None), \
+                 mock.patch.object(presets, "save_last_session", side_effect=lambda p: saved_payloads.append(p)), \
+                 mock.patch.object(win32_api, "move_window_exact", side_effect=lambda h, r, quick=False, **_kw: win32_api.MoveResult(h, True, actual_rect=r)), \
+                 mock.patch.object(win32_api, "batch_move_windows_quick", side_effect=lambda items, border_cache=None, **_kw: {h: win32_api.MoveResult(h, True, actual_rect=r) for h, r in items}), \
+                 mock.patch.object(win32_api, "bring_windows_forward"), \
+                 mock.patch.object(win32_api, "is_window_alive", return_value=True), \
+                 mock.patch.object(win32_api, "is_window_minimized", return_value=False), \
+                 mock.patch.object(win32_api, "is_window_effectively_visible", return_value=True), \
+                 mock.patch.object(win32_api, "is_window_maximized", return_value=False), \
+                 mock.patch.object(win32_api, "get_extended_frame_rect", return_value=win32_api.Rect(0, 0, 640, 1040)):
+                app = None
+                try:
+                    app = main_mod.ZoneLockApp(root, start_minimized=True)
+                    app.selected_hwnds = [1001, 1002, 1003]
+                    app.apply_tiling(lock=True)
+
+                    # 1) Free only Edge window #1001 while locked -> #1002 stays locked!
+                    self.assertTrue(app.toggle_free_move_window(1001))
+                    self.assertIn(1001, app.free_move_hwnds)
+                    self.assertNotIn("msedge.exe", app.free_move_processes)
+                    self.assertEqual(app.lock_manager.get_locked_hwnds(), {1002, 1003})
+                    self.assertIn(1001, app.lock_manager.get_ignored_hwnds())
+                    self.assertEqual(
+                        saved_payloads[-1]["free_move_windows"],
+                        [{"process_name": "msedge.exe", "title": "Gemini"}],
+                    )
+
+                    # Changing free_move_processes must NOT wipe manual individual free_move_hwnds
+                    app.toggle_free_move_process("SketchUp.exe")
+                    self.assertIn(1001, app.free_move_hwnds)
+                    app.toggle_free_move_process("SketchUp.exe")
+                    self.assertIn(1001, app.free_move_hwnds)
+
+                    # Filter chip "free" shows only #1001 (not #1002)
+                    app._set_table_filter("free")
+                    self.assertEqual(list(app.tree.get_children()), ["1001"])
+                    app._set_table_filter("all")
+
+                    # Re-enable #1001 only -> rejoins locked grid
+                    self.assertFalse(app.toggle_free_move_window(1001))
+                    self.assertNotIn(1001, app.free_move_hwnds)
+                    self.assertEqual(app.lock_manager.get_locked_hwnds(), {1001, 1002, 1003})
+
+                    # 2) Free whole msedge.exe, then unfree only #1001 -> #1002 stays free individually!
+                    self.assertTrue(app.toggle_free_move_process("msedge.exe"))
+                    self.assertEqual(app.lock_manager.get_locked_hwnds(), {1003})
+                    self.assertFalse(app.toggle_free_move_window(1001))
+                    self.assertNotIn("msedge.exe", app.free_move_processes)
+                    self.assertIn(1002, app.free_move_hwnds)
+                    self.assertEqual(app.lock_manager.get_locked_hwnds(), {1001, 1003})
+
+                    # 3) Clear all clears both process-level and window-level exemptions
+                    app.clear_all_free_move_processes()
+                    self.assertEqual(app.free_move_hwnds, set())
+                    self.assertEqual(app.free_move_processes, set())
+
+                    # 4) Session restore respects per-window free_move_windows
+                    sess = {
+                        "version": "3.1",
+                        "monitor_mode": r"\\.\DISPLAY1",
+                        "gap": 0,
+                        "auto_add": True,
+                        "was_locked": True,
+                        "free_move_processes": [],
+                        "free_move_windows": [{"process_name": "msedge.exe", "title": "Gemini"}],
+                        "monitor_trees": {},
+                        "slots": [],
+                    }
+                    app.unlock_all(silent=True)
+                    with mock.patch.object(presets, "load_last_session", return_value=sess):
+                        app._restore_last_session_on_startup()
+                    self.assertEqual(app.free_move_hwnds, {1001})
+                    self.assertNotIn(1002, app.free_move_hwnds)
+                finally:
+                    TestAppMultiMonitorPresetAndEditIntegration._cleanup_app(app)
+        finally:
+            root.destroy()
+
+    def test_tray_free_move_window_menu_entries_and_dispatch(self) -> None:
+        state = tray_icon.TrayMenuState(
+            is_locked=True,
+            active_slot_count=1,
+            free_move_hwnds=(1001,),
+            locked_hwnds=(1002,),
+        )
+        live = [
+            win32_api.WindowInfo(1001, 1, "msedge.exe", "", "Gemini", "Cls", False),
+            win32_api.WindowInfo(1002, 1, "msedge.exe", "", "MakerWorld", "Cls", False),
+            win32_api.WindowInfo(1003, 2, "Zalo.exe", "", "Zalo", "Cls", False),
+        ]
+        entries = tray_icon.build_free_move_window_menu_entries(state, live)
+        self.assertEqual([e[0] for e in entries], [1001, 1002, 1003])
+        self.assertTrue(entries[0][2])
+        self.assertIn("Gemini", entries[0][1])
+        self.assertIn("[Tự do]", entries[0][1])
+        self.assertFalse(entries[1][2])
+        self.assertIn("MakerWorld", entries[1][1])
+        self.assertIn("[Đang khóa]", entries[1][1])
+
+        events: List[Tuple[str, Any]] = []
+        fake_root = _FakeTkRoot()
+        tc = tray_icon.SystemTrayController(
+            tk_root=fake_root,
+            on_show=lambda: None,
+            on_edit=lambda: None,
+            on_unlock=lambda: None,
+            on_exit=lambda: None,
+            on_display_change=lambda: None,
+            on_toggle_free_move_hwnd=lambda h: events.append(("WIN", h)),
+        )
+        tc._running = True
+        tc._queue.put(("TOGGLE_FREE_MOVE_HWND", 1001))
+        tc._poll_queue()
+        tc._running = False
+        self.assertEqual(events, [("WIN", 1001)])
 
 
 if __name__ == "__main__":

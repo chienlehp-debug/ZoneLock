@@ -4,7 +4,8 @@ import tkinter as tk
 from typing import Callable, Dict, List, Optional, Tuple
 
 import layout_engine
-from ui_theme import THEME
+import presets
+from ui_theme import THEME, make_button
 import win32_api
 
 
@@ -48,7 +49,7 @@ class EditLayoutOverlay:
     ) -> None:
         self.parent = parent
         self.work_area = work_area
-        self.tree = copy.deepcopy(layout_tree)
+        self.tree: Optional[layout_engine.LayoutNode] = copy.deepcopy(layout_tree)
         self.slot_labels = list(slot_labels)
         self.slot_orig_map: Dict[int, int] = {i: i for i in range(len(slot_labels))}
         self.perm: List[int] = list(range(len(slot_labels)))
@@ -132,111 +133,111 @@ class EditLayoutOverlay:
         self._redraw(refresh_bars=True)
         self.win.focus_force()
 
-    def _build_toolbar(self, host_win: tk.Toplevel) -> None:
-        bar = tk.Frame(
-            host_win,
-            bg="#1E293B",
-            padx=12,
-            pady=8,
-            highlightbackground="#38BDF8",
-            highlightthickness=1,
-        )
-        if self._first_mid == 0 and self.span_anchor_rect is not None:
-            mon_rect = self.monitors_data[self._first_mid][0]
+    def _place_span_bar(self, mid: int, bar: tk.Frame, at_bottom: bool) -> None:
+        if mid == 0 and self.span_anchor_rect is not None:
+            mon_rect = self.monitors_data[mid][0]
             bar.update_idletasks()
             bw = max(200, bar.winfo_reqwidth())
             cx = (self.span_anchor_rect.left + self.span_anchor_rect.right) // 2 - mon_rect.left
             min_cx = min(mon_rect.width // 2, bw // 2 + 12)
             max_cx = max(min_cx, mon_rect.width - bw // 2 - 12)
             cx = max(min_cx, min(max_cx, cx))
-            cy = max(14, (self.span_anchor_rect.top - mon_rect.top) + 14)
-            bar.place(x=cx, y=cy, anchor=tk.N)
-        else:
-            bar.place(relx=0.5, y=14, anchor=tk.N)
-
-        tk.Label(
-            bar,
-            text="CHỈNH SỬA: Kéo thanh xanh chỉnh tỉ lệ | Kéo thả ô đổi chỗ / sang màn khác | Bấm ✕ xóa ô",
-            bg="#1E293B",
-            fg="#E2E8F0",
-            font=("Segoe UI", 9, "bold"),
-        ).pack(side=tk.LEFT, padx=(0, 12))
-
-        tk.Button(
-            bar,
-            text="Áp dụng & Khóa (Enter)",
-            bg="#0284C7",
-            fg="white",
-            activebackground="#0369A1",
-            activeforeground="white",
-            relief=tk.FLAT,
-            padx=10,
-            pady=4,
-            font=("Segoe UI", 9, "bold"),
-            command=lambda: self._finish(lock=True),
-        ).pack(side=tk.LEFT, padx=(0, 6))
-
-        tk.Button(
-            bar,
-            text="Chỉ áp dụng",
-            bg="#334155",
-            fg="white",
-            relief=tk.FLAT,
-            padx=10,
-            pady=4,
-            font=("Segoe UI", 9),
-            command=lambda: self._finish(lock=False),
-        ).pack(side=tk.LEFT, padx=(0, 6))
-
-        tk.Button(
-            bar,
-            text="Đặt lại",
-            bg="#475569",
-            fg="white",
-            relief=tk.FLAT,
-            padx=10,
-            pady=4,
-            font=("Segoe UI", 9),
-            command=self._reset_ratios,
-        ).pack(side=tk.LEFT, padx=(0, 6))
-
-        tk.Button(
-            bar,
-            text="Hủy (Esc)",
-            bg="#991B1B",
-            fg="white",
-            relief=tk.FLAT,
-            padx=10,
-            pady=4,
-            font=("Segoe UI", 9),
-            command=self._cancel,
-        ).pack(side=tk.LEFT)
-
-    def _build_all_monitor_pattern_bars(self) -> None:
-        for mid, win in self.windows.items():
-            bar = tk.Frame(
-                win,
-                bg="#0F172A",
-                padx=10,
-                pady=6,
-                highlightbackground="#38BDF8",
-                highlightthickness=1,
-            )
-            if mid == 0 and self.span_anchor_rect is not None:
-                mon_rect = self.monitors_data[mid][0]
-                bar.update_idletasks()
-                bw = max(200, bar.winfo_reqwidth())
-                cx = (self.span_anchor_rect.left + self.span_anchor_rect.right) // 2 - mon_rect.left
-                min_cx = min(mon_rect.width // 2, bw // 2 + 12)
-                max_cx = max(min_cx, mon_rect.width - bw // 2 - 12)
-                cx = max(min_cx, min(max_cx, cx))
+            if at_bottom:
                 cy = min(mon_rect.height - 12, (self.span_anchor_rect.bottom - mon_rect.top) - 12)
                 bar.place(x=cx, y=cy, anchor=tk.S)
             else:
-                bar.place(relx=0.5, rely=1.0, y=-12, anchor=tk.S)
+                cy = max(14, (self.span_anchor_rect.top - mon_rect.top) + 14)
+                bar.place(x=cx, y=cy, anchor=tk.N)
+        elif at_bottom:
+            bar.place(relx=0.5, rely=1.0, y=-12, anchor=tk.S)
+        else:
+            bar.place(relx=0.5, y=14, anchor=tk.N)
+
+    def _build_toolbar(self, host_win: tk.Toplevel) -> None:
+        t = THEME
+        bar = tk.Frame(
+            host_win,
+            bg=t["bg_surface"],
+            padx=12,
+            pady=8,
+            highlightbackground=t["accent_light"],
+            highlightthickness=1,
+        )
+
+        tk.Label(
+            bar,
+            text="CHỈNH SỬA  •  Kéo thanh xanh chỉnh tỉ lệ  |  Kéo thả ô đổi chỗ / sang màn khác  |  Bấm × xóa ô",
+            bg=t["bg_surface"],
+            fg=t["text_primary"],
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side=tk.LEFT, padx=(0, 12))
+
+        make_button(
+            bar,
+            "Áp dụng & Khóa (Enter)",
+            lambda: self._finish(lock=True),
+            variant="primary",
+            bold=True,
+            font_size=8,
+            padx=11,
+            pady=4,
+            icon="lock",
+            icon_size=12,
+        ).pack(side=tk.LEFT, padx=(0, 6))
+
+        make_button(
+            bar,
+            "Chỉ áp dụng",
+            lambda: self._finish(lock=False),
+            variant="secondary",
+            font_size=8,
+            padx=10,
+            pady=4,
+            icon="tile",
+            icon_size=12,
+        ).pack(side=tk.LEFT, padx=(0, 6))
+
+        make_button(
+            bar,
+            "Đặt lại",
+            self._reset_ratios,
+            variant="subtle",
+            font_size=8,
+            padx=10,
+            pady=4,
+            icon="undo",
+            icon_size=12,
+        ).pack(side=tk.LEFT, padx=(0, 6))
+
+        make_button(
+            bar,
+            "Hủy (Esc)",
+            self._cancel,
+            variant="danger",
+            font_size=8,
+            padx=10,
+            pady=4,
+            icon="x",
+            icon_size=12,
+        ).pack(side=tk.LEFT)
+        self._place_span_bar(self._first_mid, bar, at_bottom=False)
+
+    def _build_all_monitor_pattern_bars(self) -> None:
+        t = THEME
+        for mid, win in self.windows.items():
+            bar = tk.Frame(
+                win,
+                bg=t["bg_surface"],
+                padx=11,
+                pady=7,
+                highlightbackground=t["accent_light"],
+                highlightthickness=1,
+            )
             self._mon_pattern_bars[mid] = bar
             self._mon_pattern_vars[mid] = tk.StringVar()
         self._refresh_monitor_pattern_bars()
+        for mid, bar in self._mon_pattern_bars.items():
+            self._place_span_bar(mid, bar, at_bottom=True)
 
     def _refresh_monitor_pattern_bars(self, force: bool = False) -> None:
         for mid, bar in self._mon_pattern_bars.items():
@@ -252,12 +253,13 @@ class EditLayoutOverlay:
             for child in bar.winfo_children():
                 child.destroy()
 
+            t = THEME
             mon_title = f"Span ({k} ô):" if mid == 0 else f"Màn {mid} ({k} ô):"
             tk.Label(
                 bar,
                 text=mon_title,
-                bg="#0F172A",
-                fg="#38BDF8",
+                bg=t["bg_surface"],
+                fg=t["accent_light"],
                 font=("Segoe UI", 9, "bold"),
             ).pack(side=tk.LEFT, padx=(0, 8))
 
@@ -265,50 +267,52 @@ class EditLayoutOverlay:
                 tk.Label(
                     bar,
                     text="Chưa có ô nào",
-                    bg="#0F172A",
-                    fg="#64748B",
+                    bg=t["bg_surface"],
+                    fg=t["text_muted"],
                     font=("Segoe UI", 8, "italic"),
                 ).pack(side=tk.LEFT)
                 continue
 
             for code, label in [("V", "Theo Hàng"), ("H", "Theo Cột")]:
                 is_on = orient == code
-                tk.Button(
+                make_button(
                     bar,
-                    text=label,
-                    bg="#0284C7" if is_on else "#1E293B",
-                    fg="white" if is_on else "#CBD5E1",
-                    relief=tk.FLAT,
-                    padx=7,
+                    label,
+                    lambda m=mid, c=code: self._set_monitor_orientation(m, c),
+                    variant="chip_active" if is_on else "chip",
+                    bold=is_on,
+                    font_size=8,
+                    padx=8,
                     pady=2,
-                    font=("Segoe UI", 8, "bold" if is_on else "normal"),
-                    command=lambda m=mid, c=code: self._set_monitor_orientation(m, c),
                 ).pack(side=tk.LEFT, padx=(0, 4))
 
-            tk.Label(
-                bar, text="|", bg="#0F172A", fg="#334155", font=("Segoe UI", 9)
-            ).pack(side=tk.LEFT, padx=(2, 6))
+            tk.Frame(bar, bg=t["border_strong"], width=1, height=18).pack(
+                side=tk.LEFT, padx=(4, 7)
+            )
 
             for pat in layout_engine.suggest_patterns_for_count(k):
                 tk.Button(
                     bar,
                     text=pat,
-                    bg="#1E293B",
-                    fg="#FBBF24",
-                    activebackground="#334155",
-                    activeforeground="#FDE68A",
+                    bg=t["bg_card"],
+                    fg=t["warning_light"],
+                    activebackground=t["bg_hover"],
+                    activeforeground=t["warning_text"],
+                    highlightbackground=t["border"],
+                    highlightthickness=1,
                     relief=tk.FLAT,
                     padx=7,
                     pady=2,
-                    font=("Segoe UI", 8, "bold"),
+                    font=("Consolas", 8, "bold"),
+                    cursor="hand2",
                     command=lambda m=mid, p=pat: self._apply_pattern_to_monitor(m, p),
                 ).pack(side=tk.LEFT, padx=(0, 4))
 
             tk.Label(
                 bar,
                 text="Tùy chỉnh:",
-                bg="#0F172A",
-                fg="#94A3B8",
+                bg=t["bg_surface"],
+                fg=t["text_secondary"],
                 font=("Segoe UI", 8),
             ).pack(side=tk.LEFT, padx=(6, 4))
 
@@ -319,13 +323,16 @@ class EditLayoutOverlay:
                 bar,
                 textvariable=pvar,
                 width=8,
-                bg="#1E293B",
-                fg="white",
-                insertbackground="white",
+                bg=t["bg_input"],
+                fg=t["text_primary"],
+                insertbackground=t["accent_light"],
+                highlightbackground=t["border_strong"],
+                highlightcolor=t["border_focus"],
+                highlightthickness=1,
                 relief=tk.FLAT,
-                font=("Segoe UI", 9, "bold"),
+                font=("Consolas", 9, "bold"),
             )
-            ent.pack(side=tk.LEFT, padx=(0, 4))
+            ent.pack(side=tk.LEFT, padx=(0, 5))
             ent.bind(
                 "<Return>",
                 lambda _e, m=mid: (
@@ -334,22 +341,25 @@ class EditLayoutOverlay:
                 )[1],
             )
 
-            tk.Button(
+            make_button(
                 bar,
-                text="Áp dụng",
-                bg="#0EA5E9",
-                fg="white",
-                relief=tk.FLAT,
-                padx=7,
-                pady=2,
-                font=("Segoe UI", 8, "bold"),
-                command=lambda m=mid: self._apply_pattern_to_monitor(
+                "Áp dụng",
+                lambda m=mid: self._apply_pattern_to_monitor(
                     m, self._mon_pattern_vars[m].get()
                 ),
+                variant="accent",
+                bold=True,
+                font_size=8,
+                padx=8,
+                pady=2,
             ).pack(side=tk.LEFT)
 
             msg_lbl = tk.Label(
-                bar, text="", bg="#0F172A", fg="#F87171", font=("Segoe UI", 8, "bold")
+                bar,
+                text="",
+                bg=t["bg_surface"],
+                fg=t["danger_light"],
+                font=("Segoe UI", 8, "bold"),
             )
             msg_lbl.pack(side=tk.LEFT, padx=(6, 0))
             self._mon_pattern_msg_lbls[mid] = msg_lbl
@@ -483,17 +493,17 @@ class EditLayoutOverlay:
             gw = tk.Toplevel(self.parent)
             gw.overrideredirect(True)
             gw.attributes("-topmost", True)
-            gw.attributes("-alpha", 0.92)
-            gw.configure(bg="#0284C7")
+            gw.attributes("-alpha", 0.94)
+            gw.configure(bg=THEME["bg_surface"])
             lbl = tk.Label(
                 gw,
                 text=text,
-                bg="#0F172A",
-                fg="#38BDF8",
+                bg=THEME["bg_surface"],
+                fg=THEME["accent_light"],
                 font=("Segoe UI", 9, "bold"),
-                padx=10,
+                padx=11,
                 pady=5,
-                highlightbackground="#38BDF8",
+                highlightbackground=THEME["accent_light"],
                 highlightthickness=2,
             )
             lbl.pack()
@@ -569,13 +579,13 @@ class EditLayoutOverlay:
                     8,
                     w - 8,
                     h - 8,
-                    fill="#14532D" if is_hover_mon else "#0F172A",
-                    outline="#22C55E" if is_hover_mon else "#334155",
-                    width=4 if is_hover_mon else 2,
+                    fill=THEME["success_bg"] if is_hover_mon else THEME["bg_surface"],
+                    outline=THEME["primary_border"] if is_hover_mon else THEME["border_strong"],
+                    width=3 if is_hover_mon else 2,
                     dash=(8, 6),
                 )
                 msg = (
-                    f"➕ Thả vào đây để THÊM Ô vào Màn {mid}"
+                    f"+ Thả vào đây để THÊM Ô vào Màn {mid}"
                     if is_hover_mon
                     else (
                         "Vùng Span đang trống"
@@ -591,7 +601,7 @@ class EditLayoutOverlay:
                     w // 2,
                     h // 2,
                     text=msg,
-                    fill="#4ADE80" if is_hover_mon else "#64748B",
+                    fill=THEME["success_light"] if is_hover_mon else THEME["text_muted"],
                     font=("Segoe UI", 14, "bold"),
                 )
                 continue
@@ -615,13 +625,13 @@ class EditLayoutOverlay:
                 is_swap_src = (not self.is_dragging_slot) and (self.swap_first_slot == slot_idx)
 
                 if is_drag_dst:
-                    fill, outline, width = "#14532D", "#22C55E", 4
+                    fill, outline, width = THEME["success_bg"], THEME["primary_border"], 3
                 elif is_drag_src:
-                    fill, outline, width = "#0F172A", "#64748B", 2
+                    fill, outline, width = THEME["bg_surface"], THEME["text_disabled"], 2
                 elif is_swap_src:
-                    fill, outline, width = "#1E3A5F", "#F59E0B", 3
+                    fill, outline, width = THEME["accent_soft"], THEME["warning_light"], 3
                 else:
-                    fill, outline, width = "#1E293B", "#475569", 2
+                    fill, outline, width = THEME["bg_card"], THEME["border_strong"], 1
 
                 canvas.create_rectangle(
                     x1 + 3, y1 + 3, x2 - 3, y2 - 3, fill=fill, outline=outline, width=width
@@ -650,8 +660,8 @@ class EditLayoutOverlay:
                     cx,
                     cy + 46,
                     text=f"{rect.width} × {rect.height} px",
-                    fill="#64748B",
-                    font=("Segoe UI", 9, "bold"),
+                    fill=THEME["text_muted"],
+                    font=("Consolas", 9, "bold"),
                 )
                 if is_drag_dst and self.drag_slot_src is not None:
                     canvas.create_text(
@@ -745,14 +755,14 @@ class EditLayoutOverlay:
                     by1,
                     bx2,
                     by2,
-                    fill="#15803D" if is_hover_banner else "#0F172A",
-                    outline="#4ADE80" if is_hover_banner else "#38BDF8",
+                    fill=THEME["primary"] if is_hover_banner else THEME["bg_surface"],
+                    outline=THEME["success_light"] if is_hover_banner else THEME["accent_light"],
                     width=3,
                 )
                 canvas.create_text(
                     (bx1 + bx2) // 2,
                     (by1 + by2) // 2,
-                    text=f"➕ Thả vào đây để CHUYỂN sang Màn {mid} (+1 ô & tự chỉnh kích thước)",
+                    text=f"+ Thả vào đây để CHUYỂN sang Màn {mid} (+1 ô & tự chỉnh kích thước)",
                     fill="#FFFFFF" if is_hover_banner else "#38BDF8",
                     font=("Segoe UI", 10, "bold"),
                 )
@@ -901,7 +911,7 @@ class EditLayoutOverlay:
                         self.slot_orig_map[a],
                     )
                     self.swap_first_slot = None
-            self._redraw(refresh_bars=bool(was_dragging and dst_mon is not None))
+            self._redraw(refresh_bars=was_dragging and dst_mon is not None)
 
     def _reset_ratios(self) -> None:
         self.monitors_data = {
@@ -926,7 +936,7 @@ class EditLayoutOverlay:
             self.on_confirm_multi(
                 trees_out, dict(self.slot_orig_map), list(self.deleted_orig_slots), lock
             )
-        else:
+        elif self.tree is not None:
             self.on_confirm(self.tree, self.perm, lock)
 
     def _cancel(self) -> None:
@@ -986,12 +996,14 @@ class ReadOnlyShieldOverlay:
 
         self.badge = tk.Label(
             self.border,
-            text=f"🛡 Ô #{slot_index + 1} CHỈ XEM (Giữ Alt để tạm bấm)",
-            bg="#0F172A",
-            fg="#FBBF24",
+            text=f"Ô #{slot_index + 1}  •  CHỈ XEM  (Giữ Alt để tạm bấm)",
+            bg=THEME["bg_surface"],
+            fg=THEME["warning_light"],
             font=("Segoe UI", 8, "bold"),
-            padx=6,
-            pady=2,
+            padx=8,
+            pady=3,
+            highlightbackground=THEME["warning"],
+            highlightthickness=1,
         )
         self.badge.place(x=6, y=6)
 
@@ -1002,47 +1014,65 @@ class ReadOnlyShieldOverlay:
 
     def update_rect(self, rect: win32_api.Rect) -> None:
         if self._alive:
-            self.win.geometry(_fmt_geometry(rect))
+            try:
+                self.win.geometry(_fmt_geometry(rect))
+            except tk.TclError:
+                self._alive = False
 
     def sync_state(self, alt_down: bool, over_panel: bool) -> None:
         if not self._alive:
             return
-        passthrough = alt_down or over_panel
-        if passthrough != self._passthrough:
-            self._passthrough = passthrough
-            win32_api.set_click_through(self.win.winfo_id(), passthrough)
+        try:
+            passthrough = alt_down or over_panel
+            if passthrough != self._passthrough:
+                self._passthrough = passthrough
+                win32_api.set_click_through(self.win.winfo_id(), passthrough)
 
-        if alt_down != self._alt_visual:
-            self._alt_visual = alt_down
-            if alt_down:
-                self.win.attributes("-alpha", 0.05)
-                self.border.config(highlightbackground="#22C55E")
-                self.badge.config(
-                    text=f"🔓 Ô #{self.slot_index + 1} TẠM MỞ (Đang giữ Alt)",
-                    fg="#4ADE80",
-                )
-            else:
-                self.win.attributes("-alpha", 0.14)
-                self.border.config(highlightbackground="#F59E0B")
-                self.badge.config(
-                    text=f"🛡 Ô #{self.slot_index + 1} CHỈ XEM (Giữ Alt để tạm bấm)",
-                    fg="#FBBF24",
-                )
+            if alt_down != self._alt_visual:
+                self._alt_visual = alt_down
+                if alt_down:
+                    self.win.attributes("-alpha", 0.05)
+                    self.border.config(highlightbackground=THEME["primary_border"])
+                    self.badge.config(
+                        text=f"Ô #{self.slot_index + 1}  •  TẠM MỞ (Đang giữ Alt)",
+                        fg=THEME["success_light"],
+                        highlightbackground=THEME["primary_border"],
+                    )
+                else:
+                    self.win.attributes("-alpha", 0.14)
+                    self.border.config(highlightbackground=THEME["warning"])
+                    self.badge.config(
+                        text=f"Ô #{self.slot_index + 1}  •  CHỈ XEM  (Giữ Alt để tạm bấm)",
+                        fg=THEME["warning_light"],
+                        highlightbackground=THEME["warning"],
+                    )
+        except tk.TclError:
+            self._alive = False
+        except Exception as exc:
+            presets.log_error("ReadOnlyShieldOverlay.sync_state", exc)
 
     def _poll_alt(self) -> None:
         if not self._alive:
             return
-        alt_down = win32_api.is_alt_key_down()
-        over_panel = False
-        if self.is_cursor_over_panel is not None:
-            try:
-                cx, cy = win32_api.get_cursor_pos()
-                over_panel = bool(self.is_cursor_over_panel(cx, cy))
-            except Exception:
-                over_panel = False
+        try:
+            alt_down = win32_api.is_alt_key_down()
+            over_panel = False
+            if self.is_cursor_over_panel is not None:
+                try:
+                    cx, cy = win32_api.get_cursor_pos()
+                    over_panel = self.is_cursor_over_panel(cx, cy)
+                except Exception:
+                    over_panel = False
 
-        self.sync_state(alt_down, over_panel)
-        self._poll_job = self.parent.after(40, self._poll_alt)
+            self.sync_state(alt_down, over_panel)
+        except Exception as exc:
+            presets.log_error("ReadOnlyShieldOverlay._poll_alt", exc)
+        finally:
+            if self._alive:
+                try:
+                    self._poll_job = self.parent.after(40, self._poll_alt)
+                except tk.TclError:
+                    self._alive = False
 
     def destroy(self) -> None:
         self._alive = False
@@ -1097,7 +1127,7 @@ class LockStatusPill:
         self.on_pos_changed = on_pos_changed
 
         self.auto_hide = auto_hide
-        self.pinned = bool(initial_pos[2]) if initial_pos is not None else False
+        self.pinned = initial_pos[2] if initial_pos is not None else False
         self._collapsed = False
         self._dragging = False
         self._menu_open = False
@@ -1107,136 +1137,150 @@ class LockStatusPill:
         self._outside_since: Optional[float] = None
         self._grace_until: float = time.monotonic() + 1.4
 
+        t = THEME
         self.win = tk.Toplevel(parent)
         self.win.overrideredirect(True)
         self.win.attributes("-topmost", True)
-        self.win.attributes("-alpha", 0.95)
-        self.win.configure(bg=THEME["bg_input"])
+        self.win.attributes("-alpha", 0.96)
+        self.win.configure(bg=t["bg_surface"])
 
         self.frame = tk.Frame(
             self.win,
-            bg=THEME["bg_input"],
-            padx=8,
-            pady=4,
-            highlightbackground=THEME["accent_light"],
+            bg=t["bg_surface"],
+            padx=9,
+            pady=5,
+            highlightbackground=t["border_strong"],
             highlightthickness=1,
         )
         self.frame.pack()
 
         self.drag_lbl = tk.Label(
             self.frame,
-            text=f"🔒 Khóa {slot_count} ô",
-            bg="#0F172A",
-            fg="#38BDF8",
+            text=f"● Khóa {slot_count} ô",
+            bg=t["bg_surface"],
+            fg=t["success_light"],
             font=("Segoe UI", 8, "bold"),
             cursor="fleur",
         )
         self.drag_lbl.pack(side=tk.LEFT, padx=(0, 8))
 
-        self.shield_btn = tk.Button(
+        self.shield_btn = make_button(
             self.frame,
-            text="🛡 Khiên chỉ xem ▾",
-            bg="#1E293B",
-            fg="#FBBF24",
-            relief=tk.FLAT,
-            padx=6,
-            pady=1,
-            font=("Segoe UI", 8, "bold"),
-            command=self._open_shield_menu,
+            "Khiên ▾",
+            self._open_shield_menu,
+            variant="warning",
+            bold=True,
+            font_size=8,
+            padx=7,
+            pady=2,
+            icon="shield",
+            icon_size=12,
         )
         self.shield_btn.pack(side=tk.LEFT, padx=(0, 4))
 
         self.freeze_btn = tk.Button(
             self.frame,
-            text="🔒 Khóa bố cục: BẬT" if layout_frozen else "📌 Khóa bố cục: TẮT",
-            bg="#991B1B" if layout_frozen else "#1E293B",
-            fg="#FEE2E2" if layout_frozen else "#CBD5E1",
+            text="Khóa bố cục: BẬT" if layout_frozen else "Khóa bố cục: TẮT",
+            bg=t["danger"] if layout_frozen else t["bg_card"],
+            fg="#FFFFFF" if layout_frozen else t["text_secondary"],
+            activebackground=t["danger_hover"] if layout_frozen else t["bg_hover"],
+            activeforeground="#FFFFFF",
+            highlightbackground="#EF4444" if layout_frozen else t["border_strong"],
+            highlightthickness=1,
             relief=tk.FLAT,
-            padx=6,
-            pady=1,
+            padx=7,
+            pady=2,
             font=("Segoe UI", 8, "bold"),
+            cursor="hand2",
             command=self._toggle_freeze,
         )
         self.freeze_btn.pack(side=tk.LEFT, padx=(0, 4))
 
         self.auto_add_btn = tk.Button(
             self.frame,
-            text=f"➕ Tự thêm app: {'BẬT' if auto_add_enabled else 'TẮT'}",
-            bg="#1E293B",
-            fg="#4ADE80" if auto_add_enabled else "#94A3B8",
+            text=f"Tự thêm app: {'BẬT' if auto_add_enabled else 'TẮT'}",
+            bg=t["bg_card"],
+            fg=t["success_light"] if auto_add_enabled else t["text_secondary"],
+            activebackground=t["bg_hover"],
+            activeforeground="#FFFFFF",
+            highlightbackground=t["border_strong"],
+            highlightthickness=1,
             relief=tk.FLAT,
-            padx=6,
-            pady=1,
+            padx=7,
+            pady=2,
             font=("Segoe UI", 8, "bold"),
+            cursor="hand2",
             command=self._toggle_auto_add,
         )
         self.auto_add_btn.pack(side=tk.LEFT, padx=(0, 4))
 
-        self.edit_btn = tk.Button(
+        self.edit_btn = make_button(
             self.frame,
-            text="Sửa vách ngăn",
-            bg="#1E293B",
-            fg="#E2E8F0",
-            relief=tk.FLAT,
-            padx=6,
-            pady=1,
-            font=("Segoe UI", 8),
-            command=on_edit,
+            "Sửa vách",
+            on_edit,
+            variant="secondary",
+            font_size=8,
+            padx=7,
+            pady=2,
             state=tk.DISABLED if layout_frozen else tk.NORMAL,
         )
         self.edit_btn.pack(side=tk.LEFT, padx=(0, 4))
 
-        tk.Button(
+        make_button(
             self.frame,
-            text="Bảng chính",
-            bg="#1E293B",
-            fg="#E2E8F0",
-            relief=tk.FLAT,
-            padx=6,
-            pady=1,
-            font=("Segoe UI", 8),
-            command=on_show_main,
+            "Bảng chính",
+            on_show_main,
+            variant="secondary",
+            font_size=8,
+            padx=7,
+            pady=2,
         ).pack(side=tk.LEFT, padx=(0, 4))
 
         self.pin_btn = tk.Button(
             self.frame,
-            text="📌 Đã ghim" if self.pinned else "📍 Ghim",
-            bg="#0284C7" if self.pinned else "#1E293B",
-            fg="white" if self.pinned else "#94A3B8",
+            text="Đã ghim" if self.pinned else "Ghim",
+            bg=t["accent"] if self.pinned else t["bg_card"],
+            fg="#FFFFFF" if self.pinned else t["text_secondary"],
+            activebackground=t["accent_hover"],
+            activeforeground="#FFFFFF",
+            highlightbackground=t["accent_light"] if self.pinned else t["border_strong"],
+            highlightthickness=1,
             relief=tk.FLAT,
-            padx=5,
-            pady=1,
-            font=("Segoe UI", 8),
+            padx=6,
+            pady=2,
+            font=("Segoe UI", 8, "bold" if self.pinned else "normal"),
+            cursor="hand2",
             command=self._toggle_pin,
         )
         self.pin_btn.pack(side=tk.LEFT, padx=(0, 4))
 
-        tk.Button(
+        make_button(
             self.frame,
-            text="Mở khóa (Ctrl+Alt+Shift+R)",
-            bg="#B91C1C",
-            fg="white",
-            relief=tk.FLAT,
-            padx=6,
-            pady=1,
-            font=("Segoe UI", 8, "bold"),
-            command=on_unlock,
+            "Mở khóa",
+            on_unlock,
+            variant="danger",
+            bold=True,
+            font_size=8,
+            padx=8,
+            pady=2,
+            icon="unlock",
+            icon_size=12,
         ).pack(side=tk.LEFT)
 
         # Thanh thu gọn khi di chuột ra xa
         self.tab_frame = tk.Frame(
             self.win,
-            bg="#0F172A",
+            bg=t["bg_surface"],
             padx=12,
-            pady=1,
-            highlightbackground="#38BDF8",
+            pady=2,
+            highlightbackground=t["border_strong"],
             highlightthickness=1,
         )
         self.tab_lbl = tk.Label(
             self.tab_frame,
             text=f"▾ ZoneLock • {slot_count} ô",
-            bg="#0F172A",
-            fg="#38BDF8",
+            bg=t["bg_surface"],
+            fg=t["accent_light"],
             font=("Segoe UI", 7, "bold"),
         )
         self.tab_lbl.pack()
@@ -1273,11 +1317,14 @@ class LockStatusPill:
             self._expand()
 
     def _toggle_pin(self) -> None:
+        t = THEME
         self.pinned = not self.pinned
         self.pin_btn.config(
-            text="📌 Đã ghim" if self.pinned else "📍 Ghim",
-            bg="#0284C7" if self.pinned else "#1E293B",
-            fg="white" if self.pinned else "#94A3B8",
+            text="Đã ghim" if self.pinned else "Ghim",
+            bg=t["accent"] if self.pinned else t["bg_card"],
+            fg="#FFFFFF" if self.pinned else t["text_secondary"],
+            highlightbackground=t["accent_light"] if self.pinned else t["border_strong"],
+            font=("Segoe UI", 8, "bold" if self.pinned else "normal"),
         )
         if self.pinned and self._collapsed:
             self._expand()
@@ -1322,8 +1369,8 @@ class LockStatusPill:
             return
         try:
             cx, cy = win32_api.get_cursor_pos()
-            wx = self.win.winfo_x()
-            wy = self.win.winfo_y()
+            wx = self.win.winfo_rootx()
+            wy = self.win.winfo_rooty()
             ww = self.win.winfo_width()
             wh = self.win.winfo_height()
 
@@ -1367,17 +1414,19 @@ class LockStatusPill:
     def update_slot_count(self, slot_count: int) -> None:
         self.slot_count = slot_count
         try:
-            self.drag_lbl.config(text=f"🔒 Khóa {slot_count} ô")
+            self.drag_lbl.config(text=f"● Khóa {slot_count} ô")
             self.tab_lbl.config(text=f"▾ ZoneLock • {slot_count} ô")
         except Exception:
             pass
 
     def set_layout_frozen(self, frozen: bool) -> None:
+        t = THEME
         try:
             self.freeze_btn.config(
-                text="🔒 Khóa bố cục: BẬT" if frozen else "📌 Khóa bố cục: TẮT",
-                bg="#991B1B" if frozen else "#1E293B",
-                fg="#FEE2E2" if frozen else "#CBD5E1",
+                text="Khóa bố cục: BẬT" if frozen else "Khóa bố cục: TẮT",
+                bg=t["danger"] if frozen else t["bg_card"],
+                fg="#FFFFFF" if frozen else t["text_secondary"],
+                highlightbackground="#EF4444" if frozen else t["border_strong"],
             )
             self.edit_btn.config(state=tk.DISABLED if frozen else tk.NORMAL)
         except Exception:
@@ -1394,8 +1443,8 @@ class LockStatusPill:
             return
         is_on = self.on_toggle_auto_add()
         self.auto_add_btn.config(
-            text=f"➕ Tự thêm app: {'BẬT' if is_on else 'TẮT'}",
-            fg="#4ADE80" if is_on else "#94A3B8",
+            text=f"Tự thêm app: {'BẬT' if is_on else 'TẮT'}",
+            fg=THEME["success_light"] if is_on else THEME["text_secondary"],
         )
 
     def contains_point(self, cx: int, cy: int, pad: int = 8) -> bool:
@@ -1440,7 +1489,7 @@ class LockStatusPill:
                 for mid, mon_label, all_on in mon_states:
                     mark = "✔ " if all_on else "   "
                     menu.add_command(
-                        label=f"{mark}🛡 Cả {mon_label}",
+                        label=f"{mark}Cả {mon_label}",
                         command=lambda m=mid: self.on_toggle_monitor_shield(m),
                     )
                 menu.add_separator()
@@ -1455,7 +1504,7 @@ class LockStatusPill:
         if self.on_clear_all_shields:
             menu.add_separator()
             menu.add_command(
-                label="🧹 Tắt tất cả Khiên chỉ xem",
+                label="Tắt tất cả Khiên chỉ xem",
                 command=self.on_clear_all_shields,
             )
 
@@ -1464,6 +1513,10 @@ class LockStatusPill:
         try:
             menu.tk_popup(x, y)
         finally:
+            try:
+                menu.grab_release()
+            except Exception:
+                pass
             self._menu_open = False
             self._grace_until = time.monotonic() + 0.5
 

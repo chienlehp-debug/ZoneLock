@@ -4,7 +4,7 @@ import sys
 import time
 import tkinter as tk
 from tkinter import messagebox, ttk
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 import webbrowser
 
 try:
@@ -26,7 +26,12 @@ from tray_icon import (
 )
 from ui_dialogs import PresetNameDialog
 from ui_main_view import build_main_ui
-from ui_theme import THEME, apply_button_variant, apply_dark_theme, set_button_enabled
+from ui_theme import (
+    THEME,
+    apply_dark_theme,
+    get_icon,
+    set_button_enabled,
+)
 from version import APP_TITLE, SESSION_SCHEMA_VERSION
 import win32_api
 
@@ -55,6 +60,13 @@ def _find_resource(rel_path: str) -> Optional[str]:
     return None
 
 
+def _safe_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def _remap_layout_tree(
     node: Optional[layout_engine.LayoutNode], id_map: Dict[int, int]
 ) -> Optional[layout_engine.LayoutNode]:
@@ -67,7 +79,7 @@ def _remap_layout_tree(
         return layout_engine.LeafNode(id_map[node.slot_index])
     kids: List[layout_engine.LayoutNode] = []
     weights: List[float] = []
-    for child, w in zip(node.children, node.weights):
+    for child, w in zip(node.children, node.weights, strict=True):
         remapped = _remap_layout_tree(child, id_map)
         if remapped is not None:
             kids.append(remapped)
@@ -82,18 +94,48 @@ def _remap_layout_tree(
 class ZoneLockApp:
     APP_ICON_SIZE = 22
 
+    # Khai báo kiểu cho các widget được tạo bên ui_main_view.build_main_ui
+    _header_icon_photo: Any
+    lock_badge_lbl: tk.Label
+    status_dot_lbl: tk.Label
+    edit_btn: tk.Button
+    tile_only_btn: tk.Button
+    apply_btn: tk.Button
+    unlock_btn: tk.Button
+    filter_chip_btns: Dict[str, tk.Button]
+    filter_tab_lines: Dict[str, tk.Frame]
+    count_label: tk.Label
+    tree: ttk.Treeview
+    swap_mon_btn: tk.Button
+    clear_free_btn: tk.Button
+    monitor_combo: ttk.Combobox
+    preset_combo: ttk.Combobox
+    screen_target_combo: ttk.Combobox
+    screen_orient_combo: ttk.Combobox
+    screen_pattern_combo: ttk.Combobox
+    saved_preset_combo: ttk.Combobox
+    load_preset_btn: tk.Button
+    delete_preset_btn: tk.Button
+    shield_mon_row: tk.Frame
+    freeze_chk: ttk.Checkbutton
+    logo_clv_photo: Any
+
     def __init__(
         self,
         root: tk.Tk,
         start_minimized: bool = False,
         instance_mutex: Optional[int] = None,
+        web_ui_controller: Optional[Any] = None,
     ) -> None:
         self.root = root
+        self._start_minimized = start_minimized
         self._instance_mutex = instance_mutex
-        if start_minimized:
+        self._web_ui: Optional[Any] = web_ui_controller
+        self.root.report_callback_exception = self._on_tk_callback_exception
+        if start_minimized or web_ui_controller is not None:
             self.root.withdraw()
         self.root.title(APP_TITLE)
-        self.root.geometry("1140x700")
+        self.root.geometry("1160x730")
         self.root.minsize(960, 620)
 
         self.icon_path = _find_resource("app.ico") or _find_resource(
@@ -104,11 +146,13 @@ class ZoneLockApp:
         self._apply_window_icon()
 
         self.monitors: List[win32_api.MonitorInfo] = []
+        self._monitor_index_to_device: Dict[int, str] = {}
         self.all_windows: List[win32_api.WindowInfo] = []
         self.window_map: Dict[int, win32_api.WindowInfo] = {}
         self.selected_hwnds: List[int] = []
         self.hwnd_monitor_map: Dict[int, int] = {}  # hwnd -> monitor.index
         self.free_move_processes: Set[str] = set()  # process_name.lower() di chuyển tự do
+        self.free_move_hwnds: Set[int] = set()  # từng cửa sổ (hwnd) di chuyển tự do
         self.table_filter_mode: str = "all"  # "all" | "selected" | "free"
         self._was_multi_mode: bool = False
         self.saved_presets: List[presets.WorkspacePreset] = []
@@ -179,6 +223,7 @@ class ZoneLockApp:
             on_slot_moved_monitor=self._on_slot_moved_monitor,
             on_new_window_opened=self._on_new_window_opened,
             on_new_windows_opened=self._on_new_windows_opened,
+            on_slot_swap=self._on_slot_swap,
             on_panic_unlock=self._on_panic_unlock,
             on_status=lambda msg: self.status_var.set(msg),
         )
@@ -199,6 +244,7 @@ class ZoneLockApp:
             on_toggle_slot_shield=self._toggle_slot_shield,
             on_clear_all_shields=self._clear_all_shields,
             on_toggle_free_move=self.toggle_free_move_process,
+            on_toggle_free_move_hwnd=self.toggle_free_move_window,
             on_clear_all_free_move=self.clear_all_free_move_processes,
             on_load_preset=self._load_preset_by_name,
         )
@@ -219,6 +265,13 @@ class ZoneLockApp:
 
         if start_minimized:
             self._hide_to_tray()
+
+    def _on_tk_callback_exception(self, exc_type, exc_val, exc_tb) -> None:
+        presets.log_error("Tkinter callback exception", exc_val)
+        try:
+            self.status_var.set(f"Lỗi nội bộ (đã ghi log): {exc_val}")
+        except Exception:
+            pass
 
     @staticmethod
     def _find_resource_path(rel_path: str) -> Optional[str]:
@@ -241,7 +294,7 @@ class ZoneLockApp:
                         (64, 64), Image.Resampling.LANCZOS
                     )
                     self._app_icon_photo = ImageTk.PhotoImage(im)
-                    self.root.iconphoto(True, self._app_icon_photo)
+                    self.root.iconphoto(True, self._app_icon_photo)  # type: ignore[arg-type]
                 except Exception:
                     pass
 
@@ -327,27 +380,193 @@ class ZoneLockApp:
         norm = presets.normalize_process_name(process_name)
         return bool(norm and norm in self.free_move_processes)
 
+    def _is_window_free_move(self, hwnd: int, process_name: str = "") -> bool:
+        if hwnd and hwnd in self.free_move_hwnds:
+            return True
+        proc = process_name
+        if not proc and hwnd in self.window_map:
+            proc = self.window_map[hwnd].process_name
+        return self._is_process_free_move(proc)
+
+    def _release_locked_slots_to_free_move(
+        self, target_slots: List[LockedSlot], mark_individual: bool = False
+    ) -> int:
+        released_count = 0
+        affected_mids: Set[int] = set()
+        for slot in target_slots:
+            mid = self.slot_monitor_map.pop(slot.slot_index, None)
+            ov = self.shield_overlays.pop(slot.slot_index, None)
+            if ov:
+                ov.destroy()
+            self.shielded_slots.discard(slot.slot_index)
+            self.slot_restore_hints.pop(slot.slot_index, None)
+            if mid is not None and mid in self.current_monitor_trees:
+                cur_tree = self.current_monitor_trees[mid]
+                hint = layout_engine.get_restore_hint(cur_tree, slot.slot_index)
+                if slot.hwnd:
+                    self._free_move_restore_hints[slot.hwnd] = (mid, hint)
+                self.current_monitor_trees[mid] = layout_engine.remove_slot_from_tree(
+                    cur_tree, slot.slot_index
+                )
+                affected_mids.add(mid)
+            self.lock_manager.remove_slot(slot.slot_index)
+            if slot.hwnd:
+                if mark_individual:
+                    self.lock_manager.mark_free_move_hwnd(slot.hwnd)
+                else:
+                    self.lock_manager._free_move_process_hwnds.add(slot.hwnd)
+                    self.lock_manager._refresh_ignored_snapshot()
+            released_count += 1
+
+        if released_count:
+            for mid in sorted(affected_mids):
+                self._reflow_monitor(mid)
+            self._sync_monitor_shield_checkboxes()
+        return released_count
+
+    def _remove_hwnd_from_selection(self, hwnd: int) -> None:
+        if hwnd in self.selected_hwnds:
+            self._clear_unlocked_custom_layout()
+            self.selected_hwnds = [h for h in self.selected_hwnds if h != hwnd]
+            self.hwnd_monitor_map.pop(hwnd, None)
+
+    def _lookup_window_info(self, hwnd: int) -> Optional[win32_api.WindowInfo]:
+        win = self.window_map.get(hwnd)
+        if win is not None:
+            return win
+        for slot in self.lock_manager.slots.values():
+            if slot.hwnd == hwnd:
+                return win32_api.WindowInfo(
+                    hwnd=hwnd,
+                    pid=0,
+                    process_name=slot.process_name,
+                    exe_path=slot.exe_path,
+                    title=slot.title,
+                    class_name="",
+                    is_minimized=(slot.state == "MINIMIZED"),
+                )
+        for w in win32_api.scan_open_windows(exclude_pid=os.getpid()):
+            if w.hwnd == hwnd:
+                self.window_map[hwnd] = w
+                return w
+        return None
+
+    def toggle_free_move_window(self, hwnd: int) -> bool:
+        """Bật/tắt chế độ Di chuyển tự do cho riêng 1 cửa sổ (HWND), không ảnh hưởng cửa sổ khác cùng app."""
+        if not hwnd:
+            return False
+        win = self._lookup_window_info(hwnd)
+        if win is None:
+            self.status_var.set("Không tìm thấy cửa sổ này để đổi chế độ Tự do.")
+            return False
+        self.window_map.setdefault(hwnd, win)
+
+        proc_l = presets.normalize_process_name(win.process_name)
+        title_short = (win.title or win.process_name).strip()
+        if len(title_short) > 40:
+            title_short = title_short[:39] + "…"
+
+        # 1) Đang Tự do riêng cửa sổ này -> tắt Tự do riêng cửa sổ này
+        if hwnd in self.free_move_hwnds:
+            self.free_move_hwnds.discard(hwnd)
+            self.lock_manager.unmark_free_move_hwnd(hwnd)
+            if (
+                self.lock_manager.active
+                and not self._is_process_free_move(win.process_name)
+                and win32_api.is_window_alive(hwnd)
+                and not win32_api.is_window_minimized(hwnd)
+            ):
+                self._reclaim_free_move_windows([win])
+            self._update_controls()
+            self.render_tree()
+            self._sync_tray_state()
+            self.status_var.set(f"Đã tắt Di chuyển tự do cho cửa sổ '{title_short}'.")
+            self._save_last_session()
+            return False
+
+        # 2) Đang Tự do theo cả phần mềm -> tách riêng cửa sổ này ra, giữ các cửa sổ khác cùng app Tự do
+        if proc_l and proc_l in self.free_move_processes:
+            other_wins = win32_api.scan_open_windows(exclude_pid=os.getpid())
+            for ow in other_wins:
+                if ow.hwnd != hwnd and ow.process_name.lower() == proc_l:
+                    self.free_move_hwnds.add(ow.hwnd)
+            for known_h, known_w in self.window_map.items():
+                if known_h != hwnd and known_w.process_name.lower() == proc_l:
+                    self.free_move_hwnds.add(known_h)
+            self.free_move_processes.discard(proc_l)
+            self.lock_manager.set_free_move_hwnds(self.free_move_hwnds)
+            self.lock_manager.set_free_move_processes(self.free_move_processes)
+            self.lock_manager.unmark_ignored_hwnd(hwnd)
+            if (
+                self.lock_manager.active
+                and win32_api.is_window_alive(hwnd)
+                and not win32_api.is_window_minimized(hwnd)
+            ):
+                self._reclaim_free_move_windows([win])
+            self._update_controls()
+            self.render_tree()
+            self._sync_tray_state()
+            self.status_var.set(
+                f"Đã tắt Tự do riêng cho '{title_short}' (các cửa sổ khác của {win.process_name} vẫn Tự do)."
+            )
+            self._save_last_session()
+            return False
+
+        # 3) Bật Tự do chỉ cho riêng cửa sổ này
+        self.free_move_hwnds.add(hwnd)
+        self.lock_manager.mark_free_move_hwnd(hwnd)
+        self._remove_hwnd_from_selection(hwnd)
+
+        released_count = 0
+        if self.lock_manager.active:
+            target_slots = [
+                s for s in list(self.lock_manager.slots.values()) if s.hwnd == hwnd
+            ]
+            released_count = self._release_locked_slots_to_free_move(
+                target_slots, mark_individual=True
+            )
+
+        self._update_controls()
+        self.render_tree()
+        self._sync_tray_state()
+        extra = " (đã thả khỏi lưới & lấp đầy phần còn lại)" if released_count else ""
+        self.status_var.set(
+            f"Đã bật Di chuyển tự do riêng cho '{title_short}'{extra}."
+        )
+        self._save_last_session()
+        return True
+
     def _set_table_filter(self, mode: str) -> None:
         if mode not in ("all", "selected", "free"):
             mode = "all"
         self.table_filter_mode = mode
+        lines = getattr(self, "filter_tab_lines", {})
         for key, btn in getattr(self, "filter_chip_btns", {}).items():
             is_on = key == mode
-            apply_button_variant(btn, "chip_active" if is_on else "chip")
-            btn.configure(font=("Segoe UI", 8, "bold" if is_on else "normal"))
+            btn.configure(
+                fg=THEME["text_primary"] if is_on else THEME["text_muted"],
+                font=("Segoe UI", 9, "bold" if is_on else "normal"),
+            )
+            if key in lines:
+                lines[key].configure(
+                    bg=THEME["accent"] if is_on else THEME["bg_root"]
+                )
         self.render_tree()
 
     def _reclaim_free_move_windows(self, wins: List[win32_api.WindowInfo]) -> None:
         """Đưa các cửa sổ vừa bỏ chế độ Tự do quay lại lưới đang khóa (ưu tiên đúng vị trí cũ)."""
-        if not wins or not self.lock_manager.active or self.layout_frozen_var.get():
+        if not wins or not self.lock_manager.active:
             return
 
         restored_any = False
         unmatched: List[win32_api.WindowInfo] = []
         valid_mids = self._valid_monitor_ids()
         now = time.monotonic()
+        reflow_hwnds_by_mon: Dict[int, Set[int]] = {}
 
         for win in wins:
+            if self._is_window_free_move(win.hwnd, win.process_name):
+                continue
             self.lock_manager.unmark_ignored_hwnd(win.hwnd)
             saved = self._free_move_restore_hints.pop(win.hwnd, None)
             if saved is None:
@@ -375,6 +594,7 @@ class ZoneLockApp:
                 state="ACTIVE",
                 startup_grace_until=now + 0.85,
                 is_span=(dst_mid == SPAN_MONITOR_ID),
+                bounds=mon.work_area,
             )
             self.lock_manager.add_slot(new_slot)
             self.slot_monitor_map[new_idx] = dst_mid
@@ -387,16 +607,22 @@ class ZoneLockApp:
                 gap=self.current_gap,
                 restore_hint=hint,
             )
-            self._reflow_monitor(dst_mid, force_hwnd=win.hwnd)
-            win32_api.bring_windows_forward([win.hwnd])
+            reflow_hwnds_by_mon.setdefault(dst_mid, set()).add(win.hwnd)
             if win.hwnd not in self.selected_hwnds:
                 self.selected_hwnds.append(win.hwnd)
             self.hwnd_monitor_map[win.hwnd] = dst_mid
             restored_any = True
 
+        if reflow_hwnds_by_mon:
+            all_restored_hwnds: List[int] = []
+            for dst_mid, hwnds in sorted(reflow_hwnds_by_mon.items()):
+                self._reflow_monitor(dst_mid, force_hwnds=hwnds)
+                all_restored_hwnds.extend(sorted(hwnds))
+            win32_api.bring_windows_forward(all_restored_hwnds)
+
         if unmatched:
             accepted = self._on_new_windows_opened(unmatched)
-            for w, ok in zip(unmatched, accepted):
+            for w, ok in zip(unmatched, accepted, strict=True):
                 if ok and w.hwnd not in self.selected_hwnds:
                     self.selected_hwnds.append(w.hwnd)
                     sid = self.lock_manager._hwnd_to_slot.get(w.hwnd)
@@ -419,6 +645,15 @@ class ZoneLockApp:
         if proc_l not in self.free_move_processes:
             # --- BẬT DI CHUYỂN TỰ DO ---
             self.free_move_processes.add(proc_l)
+            self.free_move_hwnds = {
+                h
+                for h in self.free_move_hwnds
+                if not (
+                    h in self.window_map
+                    and self.window_map[h].process_name.lower() == proc_l
+                )
+            }
+            self.lock_manager.set_free_move_hwnds(self.free_move_hwnds)
             self.lock_manager.set_free_move_processes(self.free_move_processes)
 
             # Bỏ khỏi danh sách chọn trước khi khóa
@@ -437,38 +672,15 @@ class ZoneLockApp:
 
             # Nếu đang khóa cứng -> thả ngay mọi ô của tiến trình này ra khỏi lưới & reflow
             released_count = 0
-            affected_mids: Set[int] = set()
             if self.lock_manager.active:
                 target_slots = [
                     s
                     for s in list(self.lock_manager.slots.values())
                     if s.process_name.lower() == proc_l
                 ]
-                for slot in target_slots:
-                    mid = self.slot_monitor_map.pop(slot.slot_index, None)
-                    ov = self.shield_overlays.pop(slot.slot_index, None)
-                    if ov:
-                        ov.destroy()
-                    self.shielded_slots.discard(slot.slot_index)
-                    self.slot_restore_hints.pop(slot.slot_index, None)
-                    if mid is not None and mid in self.current_monitor_trees:
-                        cur_tree = self.current_monitor_trees[mid]
-                        hint = layout_engine.get_restore_hint(cur_tree, slot.slot_index)
-                        if slot.hwnd:
-                            self._free_move_restore_hints[slot.hwnd] = (mid, hint)
-                        self.current_monitor_trees[mid] = layout_engine.remove_slot_from_tree(
-                            cur_tree, slot.slot_index
-                        )
-                        affected_mids.add(mid)
-                    self.lock_manager.remove_slot(slot.slot_index)
-                    if slot.hwnd:
-                        self.lock_manager.mark_free_move_hwnd(slot.hwnd)
-                    released_count += 1
-
-                if released_count:
-                    for mid in sorted(affected_mids):
-                        self._reflow_monitor(mid)
-                    self._sync_monitor_shield_checkboxes()
+                released_count = self._release_locked_slots_to_free_move(
+                    target_slots, mark_individual=False
+                )
 
             self._update_controls()
             self.render_tree()
@@ -479,7 +691,7 @@ class ZoneLockApp:
                 else ""
             )
             self.status_var.set(
-                f"🕊 Đã bật Di chuyển tự do cho {display_name}{extra}."
+                f"Đã bật Di chuyển tự do cho {display_name}{extra}."
             )
             self._save_last_session()
             return True
@@ -494,10 +706,15 @@ class ZoneLockApp:
                 skip_hwnds=self.lock_manager.get_locked_hwnds(),
                 include_minimized=False,
             )
-            matching = [w for w in open_now if w.process_name.lower() == proc_l]
+            matching = [
+                w
+                for w in open_now
+                if w.process_name.lower() == proc_l
+                and w.hwnd not in self.free_move_hwnds
+            ]
             for w in matching:
                 self.lock_manager.unmark_ignored_hwnd(w.hwnd)
-            if matching and not self.layout_frozen_var.get():
+            if matching:
                 self._reclaim_free_move_windows(matching)
 
         self._update_controls()
@@ -508,16 +725,18 @@ class ZoneLockApp:
         return False
 
     def clear_all_free_move_processes(self) -> None:
-        if not self.free_move_processes:
+        if not self.free_move_processes and not self.free_move_hwnds:
             return
-        count = len(self.free_move_processes)
+        count = len(self.free_move_processes) + len(self.free_move_hwnds)
         self.free_move_processes.clear()
+        self.free_move_hwnds.clear()
         self._free_move_restore_hints.clear()
+        self.lock_manager.set_free_move_hwnds(set())
         self.lock_manager.set_free_move_processes(set())
         self._update_controls()
         self.render_tree()
         self._sync_tray_state()
-        self.status_var.set(f"Đã hủy chế độ Di chuyển tự do của {count} phần mềm.")
+        self.status_var.set(f"Đã hủy chế độ Di chuyển tự do ({count} mục).")
         self._save_last_session()
 
     # =========================================================================
@@ -548,17 +767,26 @@ class ZoneLockApp:
                 }
             )
         )
+        locked_hwnds = tuple(
+            sorted(
+                s.hwnd
+                for s in self.lock_manager.slots.values()
+                if s.hwnd and s.state != "CLOSED"
+            )
+        )
         return TrayMenuState(
             is_locked=is_locked,
             active_slot_count=active_cnt,
             has_selection=bool(self.selected_hwnds),
-            layout_frozen=bool(self.layout_frozen_var.get()),
-            auto_add_enabled=bool(self.auto_add_var.get()),
-            show_floating_pill=bool(self.show_floating_pill_var.get()),
+            layout_frozen=self.layout_frozen_var.get(),
+            auto_add_enabled=self.auto_add_var.get(),
+            show_floating_pill=self.show_floating_pill_var.get(),
             monitor_shields=mon_shields,
             slot_shields=slot_shields,
             free_move_processes=tuple(sorted(self.free_move_processes)),
             locked_processes=locked_procs,
+            free_move_hwnds=tuple(sorted(self.free_move_hwnds)),
+            locked_hwnds=locked_hwnds,
             preset_names=tuple(p.name for p in self.saved_presets),
         )
 
@@ -566,9 +794,12 @@ class ZoneLockApp:
         if hasattr(self, "tray") and self.tray is not None:
             self.tray.update_state(self._build_tray_state())
         self._update_header_badge()
+        if getattr(self, "_web_ui", None) is not None:
+            self._web_ui.push_state()  # type: ignore[union-attr]
 
     def _update_header_badge(self) -> None:
         lbl = getattr(self, "lock_badge_lbl", None)
+        dot_lbl = getattr(self, "status_dot_lbl", None)
         if lbl is None:
             return
         try:
@@ -578,17 +809,29 @@ class ZoneLockApp:
                     for s in self.lock_manager.slots.values()
                     if s.state in ("ACTIVE", "MAXIMIZED")
                 )
+                dot_img = get_icon(lbl, "dot", THEME["success_light"], size=10)
                 lbl.configure(
-                    text=f"● ĐANG KHÓA {cnt} Ô",
-                    bg=THEME["success_bg"],
+                    text=f" Đang khóa {cnt} ô" if dot_img is not None else f"● Đang khóa {cnt} ô",
+                    bg=THEME["bg_root"],
                     fg=THEME["success_light"],
                 )
+                if dot_img is not None:
+                    lbl._zl_icon_ref = dot_img  # type: ignore[attr-defined]
+                    lbl.configure(image=dot_img, compound=tk.LEFT)
+                if dot_lbl is not None:
+                    dot_lbl.configure(fg=THEME["success_light"])
             else:
+                dot_img = get_icon(lbl, "dot_outline", THEME["text_muted"], size=10)
                 lbl.configure(
-                    text="○ SẴN SÀNG",
-                    bg=THEME["bg_hover"],
+                    text=" Sẵn sàng" if dot_img is not None else "○ Sẵn sàng",
+                    bg=THEME["bg_root"],
                     fg=THEME["text_secondary"],
                 )
+                if dot_img is not None:
+                    lbl._zl_icon_ref = dot_img  # type: ignore[attr-defined]
+                    lbl.configure(image=dot_img, compound=tk.LEFT)
+                if dot_lbl is not None:
+                    dot_lbl.configure(fg=THEME["text_muted"])
         except Exception:
             pass
 
@@ -602,20 +845,20 @@ class ZoneLockApp:
         if self.pill is not None:
             try:
                 self.pill.auto_add_btn.config(
-                    text=f"➕ Tự thêm app: {'BẬT' if new_val else 'TẮT'}",
-                    fg="#4ADE80" if new_val else "#94A3B8",
+                    text=f"Tự thêm app: {'BẬT' if new_val else 'TẮT'}",
+                    fg=THEME["success_light"] if new_val else THEME["text_secondary"],
                 )
             except Exception:
                 pass
 
     def _on_auto_add_checkbox_toggled(self) -> None:
-        new_val = bool(self.auto_add_var.get())
+        new_val = self.auto_add_var.get()
         self.lock_manager.auto_add_enabled = new_val
         if self.pill is not None:
             try:
                 self.pill.auto_add_btn.config(
-                    text=f"➕ Tự thêm app: {'BẬT' if new_val else 'TẮT'}",
-                    fg="#4ADE80" if new_val else "#94A3B8",
+                    text=f"Tự thêm app: {'BẬT' if new_val else 'TẮT'}",
+                    fg=THEME["success_light"] if new_val else THEME["text_secondary"],
                 )
             except Exception:
                 pass
@@ -627,7 +870,7 @@ class ZoneLockApp:
         self._on_floating_pill_checkbox_toggled()
 
     def _on_floating_pill_checkbox_toggled(self) -> None:
-        enabled = bool(self.show_floating_pill_var.get())
+        enabled = self.show_floating_pill_var.get()
         self._build_pill()
         self._sync_tray_state()
         self.status_var.set(
@@ -704,6 +947,48 @@ class ZoneLockApp:
                 return m
         return self._get_target_monitor()
 
+    def _build_monitor_resolution_map(
+        self, saved_devices: Sequence[str]
+    ) -> Dict[str, win32_api.MonitorInfo]:
+        """Ánh xạ tên màn hình đã lưu sang màn hình hiện tại:
+        ưu tiên khớp chính xác device_name; với tên DISPLAY# cũ đã bị Windows đánh số lại,
+        phân bổ 1-1 vào các màn hình trống trước khi dồn chung khi thiếu màn hình.
+        """
+        mapping: Dict[str, win32_api.MonitorInfo] = {}
+        used_indices: Set[int] = set()
+        unresolved: List[str] = []
+
+        unique_devs: List[str] = []
+        for dev in saved_devices:
+            if dev and dev not in unique_devs:
+                unique_devs.append(dev)
+
+        for dev in unique_devs:
+            if dev == SPAN_MONITOR_TAG:
+                mapping[dev] = (
+                    self._get_span_monitor_info()
+                    if len(self.monitors) >= 2
+                    else self.monitors[0]
+                )
+                continue
+            matched = next((m for m in self.monitors if m.device_name == dev), None)
+            if matched is not None:
+                mapping[dev] = matched
+                used_indices.add(matched.index)
+            else:
+                unresolved.append(dev)
+
+        unused_mons = [m for m in self.monitors if m.index not in used_indices]
+        for dev in unresolved:
+            if unused_mons:
+                picked = unused_mons.pop(0)
+                mapping[dev] = picked
+                used_indices.add(picked.index)
+            else:
+                mapping[dev] = self._get_target_monitor()
+
+        return mapping
+
     def refresh_all(self) -> None:
         self._refresh_monitors()
         self.refresh_windows()
@@ -717,6 +1002,7 @@ class ZoneLockApp:
             and not was_span
         )
         self.monitors = win32_api.enumerate_monitors()
+        self._monitor_index_to_device = {m.index: m.device_name for m in self.monitors}
         labels = [m.display_label for m in self.monitors]
         if len(self.monitors) >= 2:
             labels.append(self._multi_monitor_label())
@@ -748,15 +1034,7 @@ class ZoneLockApp:
             child.destroy()
 
         t = THEME
-        tk.Label(
-            self.shield_mon_row,
-            text="🛡 Khiên chỉ xem theo màn (giữ Alt để tạm bấm):",
-            bg=t["bg_card"],
-            fg=t["warning_light"],
-            font=("Segoe UI", 8, "bold"),
-        ).pack(anchor=tk.W, pady=(0, 3))
-
-        chk_wrap = tk.Frame(self.shield_mon_row, bg=t["bg_card"])
+        chk_wrap = tk.Frame(self.shield_mon_row, bg=t["bg_surface"])
         chk_wrap.pack(fill=tk.X)
 
         new_vars: Dict[int, tk.BooleanVar] = {}
@@ -770,10 +1048,11 @@ class ZoneLockApp:
             new_vars[SPAN_MONITOR_ID] = var
             ttk.Checkbutton(
                 chk_wrap,
-                text="Vùng Span (Tất cả màn)",
+                text="Khiên vùng Span",
                 variable=var,
+                style="Shield.TCheckbutton",
                 command=lambda: self._on_monitor_shield_checkbox(SPAN_MONITOR_ID),
-            ).pack(side=tk.LEFT, padx=(0, 8))
+            ).pack(side=tk.LEFT, padx=(0, 12))
         else:
             for m in self.monitors:
                 is_on = m.index in self.shielded_monitors
@@ -781,10 +1060,11 @@ class ZoneLockApp:
                 new_vars[m.index] = var
                 ttk.Checkbutton(
                     chk_wrap,
-                    text=f"Màn {m.index}",
+                    text=f"Khiên Màn {m.index}",
                     variable=var,
+                    style="Shield.TCheckbutton",
                     command=lambda mid=m.index: self._on_monitor_shield_checkbox(mid),
-                ).pack(side=tk.LEFT, padx=(0, 8))
+                ).pack(side=tk.LEFT, padx=(0, 12))
         self.monitor_shield_vars = new_vars
 
     def _get_screen_editor_monitor_index(self) -> int:
@@ -991,13 +1271,16 @@ class ZoneLockApp:
                 mid = best_mid
             counts[mid] += 1
 
-    def _get_safe_gap(self) -> int:
+    def _parse_safe_gap(self) -> int:
         raw = self.gap_var.get().strip()
         try:
             val = int(raw)
         except ValueError:
             val = 0
-        val = max(0, min(32, val))
+        return max(0, min(32, val))
+
+    def _get_safe_gap(self) -> int:
+        val = self._parse_safe_gap()
         self.gap_var.set(str(val))
         return val
 
@@ -1041,10 +1324,15 @@ class ZoneLockApp:
             h
             for h in self.selected_hwnds
             if h in self.window_map
-            and not self._is_process_free_move(self.window_map[h].process_name)
+            and not self._is_window_free_move(h, self.window_map[h].process_name)
         ]
+        self.free_move_hwnds = {h for h in self.free_move_hwnds if h in self.window_map}
+        self.lock_manager.set_free_move_hwnds(self.free_move_hwnds)
         self.hwnd_monitor_map = {
             h: m for h, m in self.hwnd_monitor_map.items() if h in self.window_map
+        }
+        self._free_move_restore_hints = {
+            h: v for h, v in self._free_move_restore_hints.items() if h in self.window_map
         }
         self._reconcile_hwnd_monitors()
 
@@ -1076,6 +1364,10 @@ class ZoneLockApp:
 
     def render_tree(self) -> None:
         focused_iid = self.tree.focus()
+        try:
+            y_top = self.tree.yview()[0]
+        except Exception:
+            y_top = 0.0
         self.tree.delete(*self.tree.get_children())
 
         keyword = self.search_var.get().strip().lower()
@@ -1094,6 +1386,9 @@ class ZoneLockApp:
         )
 
         row_idx = 0
+        total_all = 0
+        total_sel = 0
+        total_free = 0
         for win in ordered_windows + unselected_windows:
             if keyword and (
                 keyword not in win.process_name.lower()
@@ -1102,15 +1397,22 @@ class ZoneLockApp:
                 continue
 
             is_sel = win.hwnd in selected_set
-            is_free = self._is_process_free_move(win.process_name)
+            is_free_win = win.hwnd in self.free_move_hwnds
+            is_free_proc = self._is_process_free_move(win.process_name)
+            is_free = is_free_win or is_free_proc
+            total_all += 1
+            if is_sel:
+                total_sel += 1
+            if is_free:
+                total_free += 1
 
             if self.table_filter_mode == "selected" and not is_sel:
                 continue
             if self.table_filter_mode == "free" and not is_free:
                 continue
 
-            check_icon = "☑" if is_sel else "☐"
-            free_icon = "🕊" if is_free else "☐"
+            check_icon = "●" if is_sel else "○"
+            free_icon = "⇄" if is_free else "·"
             slot_text = f"#{slot_pos_map[win.hwnd]}" if is_sel else ""
             if is_sel:
                 mid = self.hwnd_monitor_map.get(win.hwnd, default_mid)
@@ -1118,8 +1420,11 @@ class ZoneLockApp:
             else:
                 mon_text = ""
 
-            if is_free:
+            if is_free_win:
                 state_text = "Tự do"
+                tag = "free_move"
+            elif is_free_proc:
+                state_text = "Tự do (App)"
                 tag = "free_move"
             elif win.hwnd in locked_hwnds:
                 state_text = "Đang khóa"
@@ -1158,9 +1463,23 @@ class ZoneLockApp:
             )
             row_idx += 1
 
+        tab_btns = getattr(self, "filter_chip_btns", {})
+        for key, lbl_text in (
+            ("all", f"Tất cả  {total_all}"),
+            ("selected", f"Đã chọn  {total_sel}"),
+            ("free", f"Tự do  {total_free}"),
+        ):
+            if key in tab_btns:
+                tab_btns[key].configure(text=lbl_text)
+
         if focused_iid and self.tree.exists(focused_iid):
             self.tree.focus(focused_iid)
             self.tree.selection_set(focused_iid)
+        if y_top > 0.0:
+            try:
+                self.tree.yview_moveto(y_top)
+            except Exception:
+                pass
 
     def _toggle_hwnd(self, hwnd: int) -> None:
         self._clear_unlocked_custom_layout()
@@ -1169,7 +1488,15 @@ class ZoneLockApp:
             self.selected_hwnds.remove(hwnd)
             self.hwnd_monitor_map.pop(hwnd, None)
         else:
-            if win is not None and self._is_process_free_move(win.process_name):
+            if hwnd in self.free_move_hwnds:
+                self.free_move_hwnds.discard(hwnd)
+                self.lock_manager.unmark_free_move_hwnd(hwnd)
+                label = win.process_name if win is not None else "cửa sổ này"
+                self.status_var.set(
+                    f"Đã bỏ chế độ Tự do riêng và tích chọn khóa {label}."
+                )
+                self._debounced_save_last_session()
+            elif win is not None and self._is_process_free_move(win.process_name):
                 proc_l = presets.normalize_process_name(win.process_name)
                 self.free_move_processes.discard(proc_l)
                 self.lock_manager.set_free_move_processes(self.free_move_processes)
@@ -1223,12 +1550,10 @@ class ZoneLockApp:
         if col_id == "#1":
             self._toggle_hwnd(hwnd)
         elif col_id == "#2":
-            win = self.window_map.get(hwnd)
-            if win is not None:
-                self.toggle_free_move_process(win.process_name)
-                if self.tree.exists(item_id):
-                    self.tree.focus(item_id)
-                    self.tree.selection_set(item_id)
+            self.toggle_free_move_window(hwnd)
+            if self.tree.exists(item_id):
+                self.tree.focus(item_id)
+                self.tree.selection_set(item_id)
         elif col_id == "#4":
             self._cycle_window_monitor(hwnd)
 
@@ -1270,7 +1595,7 @@ class ZoneLockApp:
         keyword = self.search_var.get().strip().lower()
         selected_set = set(self.selected_hwnds)
         for win in self.all_windows:
-            if self._is_process_free_move(win.process_name):
+            if self._is_window_free_move(win.hwnd, win.process_name):
                 continue
             if keyword and (
                 keyword not in win.process_name.lower()
@@ -1295,8 +1620,8 @@ class ZoneLockApp:
 
     def _update_controls(self) -> None:
         count = len(self.selected_hwnds)
-        free_cnt = len(self.free_move_processes)
-        free_suffix = f"  •  🕊 Tự do: {free_cnt}" if free_cnt > 0 else ""
+        free_cnt = len(self.free_move_processes) + len(self.free_move_hwnds)
+        free_suffix = f"  •  Tự do: {free_cnt}" if free_cnt > 0 else ""
         self.count_label.config(
             text=(
                 f"Đã chọn: {count} ô{free_suffix}"
@@ -1481,7 +1806,7 @@ class ZoneLockApp:
 
     def _on_monitor_shield_checkbox(self, mid: int) -> None:
         var = self.monitor_shield_vars.get(mid)
-        desired = bool(var.get()) if var is not None else False
+        desired = var.get() if var is not None else False
         mon_label = "vùng Span (tất cả màn)" if mid == SPAN_MONITOR_ID else f"Màn {mid}"
         if desired:
             self.shielded_monitors.add(mid)
@@ -1629,12 +1954,22 @@ class ZoneLockApp:
         self._shield_poll_job = None
         if self._exiting or not self.shield_overlays:
             return
-        alt_down = win32_api.is_alt_key_down()
-        cx, cy = win32_api.get_cursor_pos()
-        over_panel = self._is_cursor_over_control_panel(cx, cy)
-        for ov in list(self.shield_overlays.values()):
-            ov.sync_state(alt_down, over_panel)
-        self._shield_poll_job = self.root.after(35, self._poll_shields)
+        try:
+            alt_down = win32_api.is_alt_key_down()
+            cx, cy = win32_api.get_cursor_pos()
+            over_panel = self._is_cursor_over_control_panel(cx, cy)
+            for slot_idx, ov in list(self.shield_overlays.items()):
+                ov.sync_state(alt_down, over_panel)
+                if not ov._alive:
+                    self.shield_overlays.pop(slot_idx, None)
+        except Exception as exc:
+            presets.log_error("ZoneLockApp._poll_shields", exc)
+        finally:
+            if not self._exiting and self.shield_overlays:
+                try:
+                    self._shield_poll_job = self.root.after(35, self._poll_shields)
+                except Exception as exc:
+                    presets.log_error("ZoneLockApp._poll_shields reschedule", exc)
 
     def _ensure_shield_overlay(self, slot_idx: int, rect: win32_api.Rect) -> None:
         existing = self.shield_overlays.get(slot_idx)
@@ -1690,6 +2025,37 @@ class ZoneLockApp:
     # REFLOW & SỰ KIỆN LOCK MANAGER
     # =========================================================================
 
+    def _collect_slot_min_sizes(
+        self,
+        slot_ids: Sequence[int],
+        slots_by_id: Optional[Dict[int, LockedSlot]] = None,
+        query_win32: bool = True,
+    ) -> Dict[int, Tuple[int, int]]:
+        src = slots_by_id if slots_by_id is not None else self.lock_manager.slots
+        mins: Dict[int, Tuple[int, int]] = {}
+        for sid in slot_ids:
+            slot = src.get(sid)
+            if slot is None or slot.state != "ACTIVE":
+                continue
+            if query_win32 and slot.wm_min_w == 0 and slot.wm_min_h == 0 and slot.hwnd:
+                if (
+                    win32_api.is_window_alive(slot.hwnd)
+                    and not win32_api.is_window_minimized(slot.hwnd)
+                    and win32_api.is_window_effectively_visible(slot.hwnd)
+                ):
+                    mw, mh = win32_api.get_window_min_track_size(
+                        slot.hwnd, self.lock_manager.border_cache
+                    )
+                    if mw > 0:
+                        slot.wm_min_w = mw
+                    if mh > 0:
+                        slot.wm_min_h = mh
+            min_w = max(slot.effective_min_w, slot.wm_min_w)
+            min_h = max(slot.effective_min_h, slot.wm_min_h)
+            if min_w > 0 or min_h > 0:
+                mins[sid] = (min_w, min_h)
+        return mins
+
     def _reflow_monitor(
         self,
         mid: int,
@@ -1698,6 +2064,7 @@ class ZoneLockApp:
         force_hwnds: Optional[Set[int]] = None,
         return_failed: bool = False,
         _in_cleanup: bool = False,
+        _allow_min_rebalance: bool = True,
     ) -> List[LockedSlot]:
         tree = self.current_monitor_trees.get(mid)
         if tree is None:
@@ -1706,19 +2073,23 @@ class ZoneLockApp:
             return []
 
         mon = self._get_monitor_by_index(mid)
+        tree_slot_ids = layout_engine.collect_tree_slots(tree)
+        min_sizes = self._collect_slot_min_sizes(tree_slot_ids, query_win32=True)
         rects_map, _ = layout_engine.compute_tree_layout(
-            tree, mon.work_area, gap=self.current_gap
+            tree, mon.work_area, gap=self.current_gap, min_sizes=min_sizes or None
         )
         now = time.monotonic()
         batch_moves: List[Tuple[int, win32_api.Rect, LockedSlot]] = []
         failed_slots: List[LockedSlot] = []
+        discovered_new_min = False
 
         for slot_idx, new_rect in rects_map.items():
             slot = self.lock_manager.slots.get(slot_idx)
             if not slot:
                 continue
             slot.rect = new_rect
-            slot.reset_min_size_cache()
+            slot.bounds = mon.work_area
+            slot.reset_min_size_cache(clear_wm_min=False)
             is_forced = (
                 (force_hwnd is not None and slot.hwnd == force_hwnd)
                 or (force_hwnds is not None and slot.hwnd in force_hwnds)
@@ -1736,11 +2107,19 @@ class ZoneLockApp:
 
             if is_forced:
                 slot.last_enforced_at = now
-                res = win32_api.move_window_exact(slot.hwnd, new_rect, quick=False)
+                res = win32_api.move_window_exact(
+                    slot.hwnd, new_rect, quick=False, bounds=slot.bounds
+                )
                 if not res.success:
                     failed_slots.append(slot)
                 else:
                     slot.record_move_result(res)
+                    if slot.effective_min_w > slot.wm_min_w:
+                        slot.wm_min_w = slot.effective_min_w
+                        discovered_new_min = True
+                    if slot.effective_min_h > slot.wm_min_h:
+                        slot.wm_min_h = slot.effective_min_h
+                        discovered_new_min = True
             else:
                 cur = win32_api.get_extended_frame_rect(slot.hwnd)
                 if cur is not None and (
@@ -1753,17 +2132,29 @@ class ZoneLockApp:
                 batch_moves.append((slot.hwnd, new_rect, slot))
 
         if batch_moves:
+            clamps = {slot.hwnd: slot.clamp_tuple() for _, _, slot in batch_moves}
+            bounds_map = {
+                h: slot.bounds for h, _r, slot in batch_moves if slot.bounds is not None
+            }
             results = win32_api.batch_move_windows_quick(
                 [(h, r) for h, r, _ in batch_moves],
                 border_cache=self.lock_manager.border_cache,
+                known_clamps=clamps,
+                bounds_by_hwnd=bounds_map or None,
             )
             for h, _r, slot in batch_moves:
                 res = results.get(h)
-                if res is not None and not res.success:
+                if res is None or not res.success:
                     failed_slots.append(slot)
                 else:
                     slot.last_enforced_at = now
                     slot.record_move_result(res)
+                    if slot.effective_min_w > slot.wm_min_w:
+                        slot.wm_min_w = slot.effective_min_w
+                        discovered_new_min = True
+                    if slot.effective_min_h > slot.wm_min_h:
+                        slot.wm_min_h = slot.effective_min_h
+                        discovered_new_min = True
 
         if failed_slots and not return_failed and not _in_cleanup and skip_hwnd is None:
             for f_slot in failed_slots:
@@ -1776,8 +2167,24 @@ class ZoneLockApp:
                 self.current_monitor_trees[mid] = layout_engine.remove_slot_from_tree(
                     self.current_monitor_trees.get(mid), f_slot.slot_index
                 )
-            self._reflow_monitor(mid, _in_cleanup=True)
+            self._reflow_monitor(mid, _in_cleanup=True, _allow_min_rebalance=False)
             return []
+
+        if (
+            discovered_new_min
+            and _allow_min_rebalance
+            and not _in_cleanup
+            and skip_hwnd is None
+            and not failed_slots
+        ):
+            return self._reflow_monitor(
+                mid,
+                force_hwnd=None,
+                force_hwnds=None,
+                return_failed=return_failed,
+                _in_cleanup=_in_cleanup,
+                _allow_min_rebalance=False,
+            )
 
         if skip_hwnd is not None:
             for s_idx, ov in self.shield_overlays.items():
@@ -1811,6 +2218,7 @@ class ZoneLockApp:
             self._debounced_save_last_session()
 
     def _on_slot_unhidden(self, slot: LockedSlot) -> None:
+        self.lock_manager.clear_hwnd_border_cache(slot.hwnd)
         valid_mids = self._valid_monitor_ids()
         mid = self.slot_monitor_map.get(slot.slot_index, self.monitors[0].index)
         if mid not in valid_mids:
@@ -1847,6 +2255,10 @@ class ZoneLockApp:
             return
 
         self.slot_restore_hints.pop(slot.slot_index, None)
+        if slot.hwnd:
+            self._free_move_restore_hints.pop(slot.hwnd, None)
+            self.free_move_hwnds.discard(slot.hwnd)
+            self.lock_manager.unmark_free_move_hwnd(slot.hwnd)
         self.shielded_slots.discard(slot.slot_index)
         self.lock_manager.remove_slot(slot.slot_index)
         mid = self.slot_monitor_map.pop(slot.slot_index, None)
@@ -1931,10 +2343,16 @@ class ZoneLockApp:
             return False
 
         self.slot_restore_hints.pop(slot.slot_index, None)
+        self.lock_manager.clear_hwnd_border_cache(slot.hwnd)
+        slot.reset_min_size_cache(clear_wm_min=True)
+        slot.bounds = dst_mon.work_area
+        slot.startup_grace_until = time.monotonic() + 0.85
         self.current_monitor_trees[src_mid] = layout_engine.remove_slot_from_tree(
             self.current_monitor_trees.get(src_mid), slot.slot_index
         )
         self.slot_monitor_map[slot.slot_index] = dst_mon.index
+        if slot.hwnd:
+            self.hwnd_monitor_map[slot.hwnd] = dst_mon.index
         if dst_mon.index in self.shielded_monitors:
             self.shielded_slots.add(slot.slot_index)
         elif src_mid in self.shielded_monitors:
@@ -1949,8 +2367,48 @@ class ZoneLockApp:
 
         self._reflow_monitor(src_mid)
         self._reflow_monitor(dst_mon.index, force_hwnd=slot.hwnd)
+        self._sync_monitor_mode_from_trees(self.current_monitor_trees)
+        self._sync_monitor_shield_checkboxes()
+        self._sync_tray_state()
         self.status_var.set(
             f"Đã chuyển {slot.process_name} từ Màn {src_mid} sang Màn {dst_mon.index} & tự chỉnh kích thước."
+        )
+        self._debounced_save_last_session()
+        return True
+
+    def _on_slot_swap(self, src_slot: LockedSlot, drop_pos: Tuple[int, int]) -> bool:
+        mid = self.slot_monitor_map.get(src_slot.slot_index)
+        if mid is None:
+            return False
+        tree = self.current_monitor_trees.get(mid)
+        if tree is None:
+            return False
+
+        px, py = drop_pos
+        dst_slot: Optional[LockedSlot] = None
+        for idx, cand in self.lock_manager.slots.items():
+            if idx == src_slot.slot_index or cand.state != "ACTIVE":
+                continue
+            if self.slot_monitor_map.get(idx) != mid:
+                continue
+            r = cand.rect
+            if r.left <= px <= r.right and r.top <= py <= r.bottom:
+                dst_slot = cand
+                break
+
+        if dst_slot is None:
+            return False
+
+        self.current_monitor_trees[mid] = layout_engine.swap_slots_in_tree(
+            tree, src_slot.slot_index, dst_slot.slot_index
+        )
+        now = time.monotonic()
+        src_slot.startup_grace_until = now + 0.85
+        dst_slot.startup_grace_until = now + 0.85
+        self._reflow_monitor(mid, force_hwnds={src_slot.hwnd, dst_slot.hwnd})
+        self._sync_tray_state()
+        self.status_var.set(
+            f"Đã đổi vị trí {src_slot.process_name} ⇄ {dst_slot.process_name}."
         )
         self._debounced_save_last_session()
         return True
@@ -1966,7 +2424,7 @@ class ZoneLockApp:
         in_span_mode = self._active_span_mode and len(self.monitors) >= 2
 
         for i, win in enumerate(wins):
-            if self._is_process_free_move(win.process_name):
+            if self._is_window_free_move(win.hwnd, win.process_name):
                 results[i] = False
                 continue
 
@@ -1989,6 +2447,7 @@ class ZoneLockApp:
                 state="ACTIVE",
                 startup_grace_until=now + 0.85,
                 is_span=(dst_mon.index == SPAN_MONITOR_ID),
+                bounds=dst_mon.work_area,
             )
             self.lock_manager.add_slot(new_slot)
             self.slot_monitor_map[new_idx] = dst_mon.index
@@ -2052,7 +2511,7 @@ class ZoneLockApp:
                 )
             self._debounced_save_last_session()
         elif any(
-            not ok and not self._is_process_free_move(wins[idx].process_name)
+            not ok and not self._is_window_free_move(wins[idx].hwnd, wins[idx].process_name)
             for idx, ok in enumerate(results)
         ):
             self.status_var.set(
@@ -2073,7 +2532,10 @@ class ZoneLockApp:
     # =========================================================================
 
     def _compute_rects_from_monitor_trees(
-        self, monitor_trees: Dict[int, Optional[layout_engine.LayoutNode]], gap: int
+        self,
+        monitor_trees: Dict[int, Optional[layout_engine.LayoutNode]],
+        gap: int,
+        min_sizes: Optional[Dict[int, Tuple[int, int]]] = None,
     ) -> Tuple[Dict[int, win32_api.Rect], Dict[int, int]]:
         rects_map: Dict[int, win32_api.Rect] = {}
         slot_mon_map: Dict[int, int] = {}
@@ -2081,7 +2543,9 @@ class ZoneLockApp:
             if tree is None:
                 continue
             mon = self._get_monitor_by_index(mid)
-            m_rects, _ = layout_engine.compute_tree_layout(tree, mon.work_area, gap=gap)
+            m_rects, _ = layout_engine.compute_tree_layout(
+                tree, mon.work_area, gap=gap, min_sizes=min_sizes
+            )
             for s_idx, r in m_rects.items():
                 rects_map[s_idx] = r
                 slot_mon_map[s_idx] = mon.index
@@ -2165,8 +2629,12 @@ class ZoneLockApp:
         self.shielded_slots = set(shielded) if shielded else set()
         self.next_slot_id = max((s.slot_index for s in slots), default=-1) + 1
 
+        slots_by_id = {s.slot_index: s for s in slots}
+        initial_mins = self._collect_slot_min_sizes(
+            list(slots_by_id.keys()), slots_by_id=slots_by_id, query_win32=True
+        )
         rects_map, slot_mon_map = self._compute_rects_from_monitor_trees(
-            self.current_monitor_trees, gap
+            self.current_monitor_trees, gap, min_sizes=initial_mins or None
         )
         self.slot_monitor_map = slot_mon_map
 
@@ -2174,6 +2642,7 @@ class ZoneLockApp:
         min_warnings: List[str] = []
         active_hwnds: List[int] = []
         failed_slots: List[LockedSlot] = []
+        rebalance_mids: Set[int] = set()
 
         for slot in slots:
             if slot.slot_index not in rects_map:
@@ -2181,15 +2650,21 @@ class ZoneLockApp:
                 slot.is_span = (
                     self.slot_monitor_map.get(slot.slot_index) == SPAN_MONITOR_ID
                 )
+                slot.bounds = None
                 continue
             rect = rects_map[slot.slot_index]
+            mid_s = self.slot_monitor_map.get(slot.slot_index, self.monitors[0].index)
             slot.rect = rect
-            slot.is_span = (
-                self.slot_monitor_map.get(slot.slot_index) == SPAN_MONITOR_ID
-            )
-            slot.reset_min_size_cache()
+            slot.bounds = self._get_monitor_by_index(mid_s).work_area
+            slot.is_span = mid_s == SPAN_MONITOR_ID
+            slot.reset_min_size_cache(clear_wm_min=False)
             if slot.hwnd and win32_api.is_window_alive(slot.hwnd):
-                res = win32_api.move_window_exact(slot.hwnd, rect)
+                res = win32_api.move_window_exact(
+                    slot.hwnd, rect, bounds=slot.bounds
+                )
+                now_mv = time.monotonic()
+                slot.last_enforced_at = now_mv
+                slot.startup_grace_until = now_mv + 0.9
                 slot.record_move_result(res)
                 if not res.success:
                     errors.append(
@@ -2200,12 +2675,41 @@ class ZoneLockApp:
                 else:
                     slot.state = "ACTIVE"
                     active_hwnds.append(slot.hwnd)
+                    if slot.effective_min_w > slot.wm_min_w:
+                        slot.wm_min_w = slot.effective_min_w
+                        rebalance_mids.add(mid_s)
+                    if slot.effective_min_h > slot.wm_min_h:
+                        slot.wm_min_h = slot.effective_min_h
+                        rebalance_mids.add(mid_s)
                     if res.min_size_warning:
                         min_warnings.append(
                             f"- #{slot.slot_index + 1} {slot.process_name}"
                         )
             else:
                 slot.state = "CLOSED"
+
+        if rebalance_mids and not failed_slots:
+            updated_mins = self._collect_slot_min_sizes(
+                list(slots_by_id.keys()), slots_by_id=slots_by_id, query_win32=False
+            )
+            rects_map, slot_mon_map = self._compute_rects_from_monitor_trees(
+                self.current_monitor_trees, gap, min_sizes=updated_mins or None
+            )
+            self.slot_monitor_map = slot_mon_map
+            for slot in slots:
+                if (
+                    slot.state == "ACTIVE"
+                    and slot.slot_index in rects_map
+                    and self.slot_monitor_map.get(slot.slot_index) in rebalance_mids
+                ):
+                    new_r = rects_map[slot.slot_index]
+                    if new_r != slot.rect:
+                        slot.rect = new_r
+                        slot.reset_min_size_cache(clear_wm_min=False)
+                        res = win32_api.move_window_exact(
+                            slot.hwnd, new_r, quick=True, bounds=slot.bounds
+                        )
+                        slot.record_move_result(res)
 
         extra_ignored: Set[int] = set()
         if failed_slots:
@@ -2219,15 +2723,23 @@ class ZoneLockApp:
                     self.current_monitor_trees[mid_f] = layout_engine.remove_slot_from_tree(
                         self.current_monitor_trees[mid_f], f_id
                     )
+            alive_by_id = {s.slot_index: s for s in slots}
+            retry_mins = self._collect_slot_min_sizes(
+                list(alive_by_id.keys()), slots_by_id=alive_by_id, query_win32=False
+            )
             rects_map, slot_mon_map = self._compute_rects_from_monitor_trees(
-                self.current_monitor_trees, gap
+                self.current_monitor_trees, gap, min_sizes=retry_mins or None
             )
             self.slot_monitor_map.update(slot_mon_map)
             for slot in slots:
                 if slot.slot_index in rects_map and slot.state == "ACTIVE":
                     slot.rect = rects_map[slot.slot_index]
-                    slot.reset_min_size_cache()
-                    res = win32_api.move_window_exact(slot.hwnd, slot.rect, quick=True)
+                    mid_s = self.slot_monitor_map.get(slot.slot_index, self.monitors[0].index)
+                    slot.bounds = self._get_monitor_by_index(mid_s).work_area
+                    slot.reset_min_size_cache(clear_wm_min=False)
+                    res = win32_api.move_window_exact(
+                        slot.hwnd, slot.rect, quick=True, bounds=slot.bounds
+                    )
                     slot.record_move_result(res)
 
         win32_api.bring_windows_forward(active_hwnds)
@@ -2253,6 +2765,7 @@ class ZoneLockApp:
                 layout_frozen=self.layout_frozen_var.get(),
                 extra_ignored_hwnds=extra_ignored,
                 free_move_processes=self.free_move_processes,
+                free_move_hwnds=self.free_move_hwnds,
             )
             self._build_pill()
             self._sync_active_shields()
@@ -2294,15 +2807,22 @@ class ZoneLockApp:
             )
 
         if errors:
-            self._show_main_window()
-            self._show_messagebox(
-                messagebox.showwarning,
-                "Cảnh báo khi chia vùng",
-                "Một số cửa sổ không thể điều khiển:\n"
-                + "\n".join(errors)
-                + "\n\nGợi ý: Bấm 'Chạy Admin' nếu phần mềm mục tiêu đang chạy quyền Administrator.",
-                parent=self.root,
-            )
+            for err in errors:
+                presets.log_error(f"_apply_trees_and_lock move error: {err}")
+            if self._restoring_session and self._start_minimized:
+                self.status_var.set(
+                    f"Cảnh báo khi khôi phục phiên: {len(errors)} cửa sổ bị bỏ qua (xem zonelock.log)."
+                )
+            else:
+                self._show_main_window()
+                self._show_messagebox(
+                    messagebox.showwarning,
+                    "Cảnh báo khi chia vùng",
+                    "Một số cửa sổ không thể điều khiển:\n"
+                    + "\n".join(errors)
+                    + "\n\nGợi ý: Bấm 'Chạy Admin' nếu phần mềm mục tiêu đang chạy quyền Administrator.",
+                    parent=self.root,
+                )
         elif min_warnings:
             self.status_var.set(
                 self.status_var.get()
@@ -2315,7 +2835,7 @@ class ZoneLockApp:
             h
             for h in self.selected_hwnds
             if h not in self.window_map
-            or not self._is_process_free_move(self.window_map[h].process_name)
+            or not self._is_window_free_move(h, self.window_map[h].process_name)
         ]
         count = len(self.selected_hwnds)
         if count == 0:
@@ -2323,7 +2843,8 @@ class ZoneLockApp:
             return
 
         gap = self._get_safe_gap()
-        mon_trees, _ = self._build_monitor_trees_from_selection()
+        mon_trees_built, _ = self._build_monitor_trees_from_selection()
+        mon_trees: Dict[int, Optional[layout_engine.LayoutNode]] = dict(mon_trees_built)
         rects_map, _ = self._compute_rects_from_monitor_trees(mon_trees, gap)
 
         slots: List[LockedSlot] = []
@@ -2358,6 +2879,12 @@ class ZoneLockApp:
                 self.slot_monitor_map,
             )
         self.lock_manager.stop_lock()
+        if self.edit_overlay is not None:
+            try:
+                self.edit_overlay.destroy()
+            except Exception:
+                pass
+            self.edit_overlay = None
         self._active_span_mode = False
         self.current_monitor_trees.clear()
         self.slot_monitor_map.clear()
@@ -2411,9 +2938,13 @@ class ZoneLockApp:
         active_mids = [mid for mid, (_, t) in multi_spec.items() if t is not None]
         first_mid = sorted(active_mids)[0] if active_mids else self.monitors[0].index
         first_area, first_tree = multi_spec[first_mid]
+        if first_tree is None:
+            self.status_var.set("Không tìm thấy cây bố cục hợp lệ để chỉnh sửa.")
+            return
 
+        orig_hwnds = list(self.selected_hwnds)
         labels: List[Tuple[str, str]] = []
-        for hwnd in self.selected_hwnds:
+        for hwnd in orig_hwnds:
             w = self.window_map.get(hwnd)
             labels.append((w.process_name, w.title) if w else ("Unknown", ""))
 
@@ -2428,9 +2959,10 @@ class ZoneLockApp:
         ) -> None:
             self.edit_overlay = None
             for d_orig in deleted_orig:
-                d_hwnd = self.selected_hwnds[d_orig]
-                self.hwnd_monitor_map.pop(d_hwnd, None)
-                win32_api.minimize_window(d_hwnd)
+                if 0 <= d_orig < len(orig_hwnds):
+                    d_hwnd = orig_hwnds[d_orig]
+                    self.hwnd_monitor_map.pop(d_hwnd, None)
+                    win32_api.minimize_window(d_hwnd)
 
             rects_map, slot_mon = self._compute_rects_from_monitor_trees(trees_out, gap)
             new_selected: List[int] = []
@@ -2439,7 +2971,9 @@ class ZoneLockApp:
 
             for new_idx, old_slot_idx in enumerate(sorted(slot_orig_map.keys())):
                 orig_idx = slot_orig_map[old_slot_idx]
-                hwnd = self.selected_hwnds[orig_idx]
+                if not (0 <= orig_idx < len(orig_hwnds)):
+                    continue
+                hwnd = orig_hwnds[orig_idx]
                 old_to_new[old_slot_idx] = new_idx
                 new_selected.append(hwnd)
                 self.hwnd_monitor_map[hwnd] = slot_mon[old_slot_idx]
@@ -2564,6 +3098,12 @@ class ZoneLockApp:
         active_mids = [mid for mid, (_, t) in multi_spec.items() if t is not None]
         first_mid = sorted(active_mids)[0] if active_mids else self.monitors[0].index
         first_area, first_tree = multi_spec[first_mid]
+        if first_tree is None:
+            self.shielded_slots = saved_shields
+            self.lock_manager.resume()
+            self._build_pill()
+            self._sync_active_shields()
+            return
 
         def _on_confirm_multi(
             trees_out: Dict[int, Optional[layout_engine.LayoutNode]],
@@ -2602,6 +3142,9 @@ class ZoneLockApp:
                     title=old_slot.title,
                     state="ACTIVE" if old_slot.state == "MAXIMIZED" else old_slot.state,
                     is_span=(slot_mon_map[temp_slot_idx] == SPAN_MONITOR_ID),
+                    bounds=self._get_monitor_by_index(
+                        slot_mon_map[temp_slot_idx]
+                    ).work_area,
                 )
                 new_slots_active.append(cloned)
                 self.slot_monitor_map[final_id] = slot_mon_map[temp_slot_idx]
@@ -2622,7 +3165,7 @@ class ZoneLockApp:
             self.shielded_slots = new_shields
 
             if not lock:
-                saved_trees = {
+                saved_trees: Dict[int, Optional[layout_engine.LayoutNode]] = {
                     mid: copy.deepcopy(t)
                     for mid, t in self.current_monitor_trees.items()
                     if t is not None
@@ -2708,7 +3251,7 @@ class ZoneLockApp:
     # WORKSPACE PRESET
     # =========================================================================
 
-    def save_current_preset(self) -> None:
+    def save_current_preset(self, preset_name_override: Optional[str] = None) -> None:
         if self.lock_manager.active and self.current_monitor_trees:
             gap = self.current_gap
             mon_trees_by_dev = {
@@ -2791,12 +3334,18 @@ class ZoneLockApp:
         default_name = (
             self.saved_preset_var.get().strip() or f"Preset {len(self.saved_presets) + 1}"
         )
-        dlg = _PresetNameDialog(self.root, default_name=default_name)
-        if not dlg.result:
-            return
+        if preset_name_override is not None:
+            preset_name = preset_name_override.strip()
+            if not preset_name:
+                return
+        else:
+            dlg = _PresetNameDialog(self.root, default_name=default_name)
+            if not dlg.result:
+                return
+            preset_name = dlg.result
 
         new_preset = presets.WorkspacePreset(
-            name=dlg.result,
+            name=preset_name,
             monitor_device=mon_device,
             gap=gap,
             tree=first_tree,
@@ -2820,8 +3369,9 @@ class ZoneLockApp:
         self._refresh_monitors()
         mon_trees_grouped: Dict[int, List[layout_engine.LayoutNode]] = {}
         if target_preset.monitor_device == MULTI_MONITOR_TAG and target_preset.monitor_trees:
+            dev_map = self._build_monitor_resolution_map(list(target_preset.monitor_trees.keys()))
             for dev, tree in target_preset.monitor_trees.items():
-                mon = self._find_monitor_by_device(dev)
+                mon = dev_map[dev]
                 mon_trees_grouped.setdefault(mon.index, []).append(copy.deepcopy(tree))
             if len(self.monitors) >= 2:
                 self.monitor_var.set(self._multi_monitor_label())
@@ -2842,7 +3392,7 @@ class ZoneLockApp:
             mon_trees_grouped.setdefault(mon.index, []).append(copy.deepcopy(target_preset.tree))
             self.monitor_var.set(mon.display_label)
 
-        mon_trees: Dict[int, layout_engine.LayoutNode] = {
+        mon_trees: Dict[int, Optional[layout_engine.LayoutNode]] = {
             mid: layout_engine.merge_layout_trees(trees_list)
             for mid, trees_list in mon_trees_grouped.items()
             if trees_list
@@ -3009,34 +3559,78 @@ class ZoneLockApp:
                 self.lock_manager.resume(enforce=False)
             self.status_var.set("Màn hình thay đổi — đã đóng trình sửa vách ngăn để cập nhật bố cục.")
 
+        old_idx_to_dev = dict(self._monitor_index_to_device)
         self._refresh_monitors()
+        new_dev_to_idx = {m.device_name: m.index for m in self.monitors}
         self.lock_manager.clear_border_cache()
         valid_mids = self._valid_monitor_ids()
-        for mid in list(self.shielded_monitors):
-            if mid not in valid_mids:
-                self.shielded_monitors.discard(mid)
-        for mid in list(self.custom_screen_patterns.keys()):
-            if mid not in valid_mids:
-                self.custom_screen_patterns.pop(mid, None)
+        fallback_mon = self.monitors[0]
+
+        def _remap_mid(old_mid: int) -> int:
+            if old_mid == SPAN_MONITOR_ID:
+                return SPAN_MONITOR_ID if SPAN_MONITOR_ID in valid_mids else fallback_mon.index
+            old_dev = old_idx_to_dev.get(old_mid)
+            if old_dev and old_dev in new_dev_to_idx:
+                return new_dev_to_idx[old_dev]
+            if not old_dev and old_mid in valid_mids:
+                return old_mid
+            return fallback_mon.index
+
+        self.shielded_monitors = {
+            _remap_mid(mid)
+            for mid in self.shielded_monitors
+            if (mid == SPAN_MONITOR_ID and SPAN_MONITOR_ID in valid_mids)
+            or (old_idx_to_dev.get(mid) in new_dev_to_idx)
+            or (mid not in old_idx_to_dev and mid in valid_mids)
+        }
+        remapped_pats: Dict[int, Tuple[str, str]] = {}
+        for mid, pat_pair in self.custom_screen_patterns.items():
+            if (
+                (mid == SPAN_MONITOR_ID and SPAN_MONITOR_ID in valid_mids)
+                or (old_idx_to_dev.get(mid) in new_dev_to_idx)
+                or (mid not in old_idx_to_dev and mid in valid_mids)
+            ):
+                remapped_pats[_remap_mid(mid)] = pat_pair
+        self.custom_screen_patterns = remapped_pats
         self._sync_monitor_shield_checkboxes()
         self._refresh_screen_pattern_suggestions()
 
+        def _remap_tree_dict(
+            trees: Dict[int, Optional[layout_engine.LayoutNode]],
+            mon_map: Optional[Dict[int, int]],
+        ) -> Tuple[Dict[int, Optional[layout_engine.LayoutNode]], Set[int]]:
+            grouped: Dict[int, List[layout_engine.LayoutNode]] = {}
+            updated_slots: Set[int] = set()
+            for old_mid, tree in trees.items():
+                if tree is None:
+                    continue
+                new_mid = _remap_mid(old_mid)
+                grouped.setdefault(new_mid, []).append(tree)
+                if mon_map is not None:
+                    for s_idx in layout_engine.collect_tree_slots(tree):
+                        mon_map[s_idx] = new_mid
+                        updated_slots.add(s_idx)
+            return (
+                {
+                    mid: layout_engine.merge_layout_trees(t_list)
+                    for mid, t_list in grouped.items()
+                    if t_list
+                },
+                updated_slots,
+            )
+
         if not self.lock_manager.active or not self.current_monitor_trees:
             if self._unlocked_custom_trees:
-                fallback_mon = self.monitors[0]
-                for mid in list(self._unlocked_custom_trees.keys()):
-                    if mid not in valid_mids:
-                        orphan_tree = self._unlocked_custom_trees.pop(mid, None)
-                        if orphan_tree is not None:
-                            for s_idx in layout_engine.collect_tree_slots(orphan_tree):
-                                if self._unlocked_custom_mon_map is not None:
-                                    self._unlocked_custom_mon_map[s_idx] = fallback_mon.index
-                            existing_fb = self._unlocked_custom_trees.get(fallback_mon.index)
-                            self._unlocked_custom_trees[fallback_mon.index] = (
-                                orphan_tree
-                                if existing_fb is None
-                                else layout_engine.merge_layout_trees([existing_fb, orphan_tree])
-                            )
+                self._unlocked_custom_trees, updated_u = _remap_tree_dict(
+                    self._unlocked_custom_trees, self._unlocked_custom_mon_map
+                )
+                if self._unlocked_custom_mon_map is not None:
+                    for s_idx, mid in list(self._unlocked_custom_mon_map.items()):
+                        if s_idx not in updated_u:
+                            self._unlocked_custom_mon_map[s_idx] = _remap_mid(mid)
+            self.hwnd_monitor_map = {
+                h: _remap_mid(m) for h, m in self.hwnd_monitor_map.items()
+            }
             self._reconcile_hwnd_monitors()
             self._update_controls()
             self.render_tree()
@@ -3044,24 +3638,12 @@ class ZoneLockApp:
             self._debounced_save_last_session()
             return
 
-        fallback_mon = self.monitors[0]
-
-        for mid in list(self.current_monitor_trees.keys()):
-            if mid not in valid_mids:
-                orphan_tree = self.current_monitor_trees.pop(mid, None)
-                if orphan_tree is not None:
-                    for s_idx in layout_engine.collect_tree_slots(orphan_tree):
-                        self.slot_monitor_map[s_idx] = fallback_mon.index
-                    existing_fb = self.current_monitor_trees.get(fallback_mon.index)
-                    self.current_monitor_trees[fallback_mon.index] = (
-                        orphan_tree
-                        if existing_fb is None
-                        else layout_engine.merge_layout_trees([existing_fb, orphan_tree])
-                    )
-
+        self.current_monitor_trees, updated_slots = _remap_tree_dict(
+            self.current_monitor_trees, self.slot_monitor_map
+        )
         for s_idx, mid in list(self.slot_monitor_map.items()):
-            if mid not in valid_mids:
-                self.slot_monitor_map[s_idx] = fallback_mon.index
+            if s_idx not in updated_slots:
+                self.slot_monitor_map[s_idx] = _remap_mid(mid)
         if SPAN_MONITOR_ID not in valid_mids:
             self._active_span_mode = False
         for slot in self.lock_manager.slots.values():
@@ -3071,10 +3653,14 @@ class ZoneLockApp:
         self._sync_monitor_mode_from_trees(self.current_monitor_trees)
         self._rebuild_monitor_shield_checkboxes()
 
-        rects_map, _ = self._compute_rects_from_monitor_trees(
+        rects_map, slot_mon_disp = self._compute_rects_from_monitor_trees(
             self.current_monitor_trees, self.current_gap
         )
-        self.lock_manager.update_rects(rects_map)
+        bounds_map = {
+            s_idx: self._get_monitor_by_index(mid).work_area
+            for s_idx, mid in slot_mon_disp.items()
+        }
+        self.lock_manager.update_rects(rects_map, bounds_by_slot=bounds_map)
         self._build_pill()
         self._sync_active_shields()
         self._sync_tray_state()
@@ -3138,7 +3724,7 @@ class ZoneLockApp:
         if not getattr(self, "monitors", None):
             return
 
-        locked_flag = self.lock_manager.active if was_locked is None else bool(was_locked)
+        locked_flag = self.lock_manager.active if was_locked is None else was_locked
 
         if self._is_span_mode():
             mon_mode = "span"
@@ -3236,16 +3822,25 @@ class ZoneLockApp:
         self._last_session_trees_cache = trees_payload
         self._last_session_slots_cache = slots_payload
 
+        free_move_windows_payload: List[Dict[str, str]] = []
+        for fh in sorted(self.free_move_hwnds):
+            fw = self.window_map.get(fh)
+            if fw is not None and fw.process_name:
+                free_move_windows_payload.append(
+                    {"process_name": fw.process_name, "title": fw.title}
+                )
+
         payload = {
             "version": SESSION_SCHEMA_VERSION,
             "monitor_mode": mon_mode,
-            "gap": self._get_safe_gap(),
-            "auto_minimize": bool(self.auto_minimize_var.get()),
-            "auto_add": bool(self.auto_add_var.get()),
-            "auto_hide_panel": bool(self.auto_hide_panel_var.get()),
-            "layout_frozen": bool(self.layout_frozen_var.get()),
-            "show_floating_pill": bool(self.show_floating_pill_var.get()),
+            "gap": self._parse_safe_gap(),
+            "auto_minimize": self.auto_minimize_var.get(),
+            "auto_add": self.auto_add_var.get(),
+            "auto_hide_panel": self.auto_hide_panel_var.get(),
+            "layout_frozen": self.layout_frozen_var.get(),
+            "show_floating_pill": self.show_floating_pill_var.get(),
             "free_move_processes": sorted(self.free_move_processes),
+            "free_move_windows": free_move_windows_payload,
             "custom_screen_patterns": custom_pats,
             "shielded_monitor_devices": shielded_mon_devs,
             "was_locked": locked_flag,
@@ -3261,7 +3856,7 @@ class ZoneLockApp:
 
         self._restoring_session = True
         try:
-            self.gap_var.set(str(max(0, min(32, int(data.get("gap", 0))))))
+            self.gap_var.set(str(max(0, min(32, _safe_int(data.get("gap", 0), 0)))))
             self.auto_minimize_var.set(bool(data.get("auto_minimize", True)))
             self.auto_add_var.set(bool(data.get("auto_add", True)))
             self.auto_hide_panel_var.set(bool(data.get("auto_hide_panel", True)))
@@ -3270,6 +3865,25 @@ class ZoneLockApp:
             self.free_move_processes = set(
                 presets.sanitize_free_move_processes(data.get("free_move_processes", []))
             )
+            self.free_move_hwnds = set()
+            raw_fm_wins = data.get("free_move_windows", [])
+            if isinstance(raw_fm_wins, list):
+                matched_fm: Set[int] = set()
+                for entry in raw_fm_wins:
+                    if not isinstance(entry, dict):
+                        continue
+                    fp_l = presets.normalize_process_name(str(entry.get("process_name", "")))
+                    ft_s = str(entry.get("title", ""))
+                    if not fp_l:
+                        continue
+                    for w in self.all_windows:
+                        if w.hwnd in matched_fm:
+                            continue
+                        if w.process_name.lower() == fp_l and w.title == ft_s:
+                            matched_fm.add(w.hwnd)
+                            break
+                self.free_move_hwnds = matched_fm
+            self.lock_manager.set_free_move_hwnds(self.free_move_hwnds)
             self.lock_manager.set_free_move_processes(self.free_move_processes)
 
             mon_mode = str(data.get("monitor_mode", ""))
@@ -3315,45 +3929,55 @@ class ZoneLockApp:
 
             # Khôi phục Khiên chỉ xem theo từng màn
             self.shielded_monitors.clear()
-            for dev_name in data.get("shielded_monitor_devices", []):
-                if dev_name == SPAN_MONITOR_TAG:
-                    if len(self.monitors) >= 2:
-                        self.shielded_monitors.add(SPAN_MONITOR_ID)
+            raw_sh_devs = data.get("shielded_monitor_devices", [])
+            if isinstance(raw_sh_devs, list):
+                for dev_name in raw_sh_devs:
+                    if dev_name == SPAN_MONITOR_TAG:
+                        if len(self.monitors) >= 2:
+                            self.shielded_monitors.add(SPAN_MONITOR_ID)
+                        else:
+                            self.shielded_monitors.add(self.monitors[0].index)
                     else:
-                        self.shielded_monitors.add(self.monitors[0].index)
-                else:
-                    m = next(
-                        (mm for mm in self.monitors if mm.device_name == dev_name),
-                        None,
-                    )
-                    if m:
-                        self.shielded_monitors.add(m.index)
+                        m = next(
+                            (mm for mm in self.monitors if mm.device_name == dev_name),
+                            None,
+                        )
+                        if m:
+                            self.shielded_monitors.add(m.index)
             self._sync_monitor_shield_checkboxes()
 
             saved_trees_raw = data.get("monitor_trees", {})
             saved_slots_raw = data.get("slots", [])
-            if isinstance(saved_trees_raw, dict):
-                self._last_session_trees_cache = saved_trees_raw
-            if isinstance(saved_slots_raw, list):
-                self._last_session_slots_cache = saved_slots_raw
+            if not isinstance(saved_trees_raw, dict):
+                saved_trees_raw = {}
+            if not isinstance(saved_slots_raw, list):
+                saved_slots_raw = []
+            self._last_session_trees_cache = saved_trees_raw
+            self._last_session_slots_cache = saved_slots_raw
 
             if not saved_trees_raw and not saved_slots_raw:
                 self._update_controls()
                 self.render_tree()
                 return
 
+            all_saved_devs = list(saved_trees_raw.keys()) + [
+                str(s.get("monitor_device", ""))
+                for s in saved_slots_raw
+                if isinstance(s, dict)
+            ]
+            dev_map = self._build_monitor_resolution_map(all_saved_devs)
+
             mon_trees_grouped: Dict[int, List[layout_engine.LayoutNode]] = {}
-            if isinstance(saved_trees_raw, dict):
-                for dev_name, tree_dict in saved_trees_raw.items():
-                    if not isinstance(tree_dict, dict):
-                        continue
-                    m = self._find_monitor_by_device(dev_name)
-                    try:
-                        mon_trees_grouped.setdefault(m.index, []).append(
-                            presets.deserialize_tree(tree_dict)
-                        )
-                    except Exception:
-                        pass
+            for dev_name, tree_dict in saved_trees_raw.items():
+                if not isinstance(tree_dict, dict):
+                    continue
+                m = dev_map.get(dev_name) or self._find_monitor_by_device(dev_name)
+                try:
+                    mon_trees_grouped.setdefault(m.index, []).append(
+                        presets.deserialize_tree(tree_dict)
+                    )
+                except Exception as exc:
+                    presets.log_error("restore_last_session deserialize_tree", exc)
             mon_trees: Dict[int, Optional[layout_engine.LayoutNode]] = {
                 mid: layout_engine.merge_layout_trees(trees_list)
                 for mid, trees_list in mon_trees_grouped.items()
@@ -3364,7 +3988,8 @@ class ZoneLockApp:
             open_visible = [
                 w
                 for w in self.all_windows
-                if not w.is_minimized and not self._is_process_free_move(w.process_name)
+                if not w.is_minimized
+                and not self._is_window_free_move(w.hwnd, w.process_name)
             ]
             if not open_visible:
                 self._update_controls()
@@ -3379,14 +4004,14 @@ class ZoneLockApp:
 
             saved_slot_items = sorted(
                 [s for s in saved_slots_raw if isinstance(s, dict)],
-                key=lambda x: int(x.get("slot_index", 0)),
+                key=lambda x: _safe_int(x.get("slot_index", 0), 0),
             )
 
             # Lượt 1: Khớp theo process_name + title
             for s_item in saved_slot_items:
-                s_idx = int(s_item.get("slot_index", 0))
+                s_idx = _safe_int(s_item.get("slot_index", 0), 0)
                 dev_name = str(s_item.get("monitor_device", ""))
-                m = self._find_monitor_by_device(dev_name)
+                m = dev_map.get(dev_name) or self._find_monitor_by_device(dev_name)
                 proc_l = str(s_item.get("process_name", "")).lower()
                 title_s = str(s_item.get("title", ""))
                 slot_to_mon[s_idx] = m.index
@@ -3394,19 +4019,20 @@ class ZoneLockApp:
                     saved_shielded.add(s_idx)
 
                 found = None
-                for w in open_visible:
-                    if w.hwnd in used_hwnds:
-                        continue
-                    if w.process_name.lower() == proc_l and w.title == title_s:
-                        found = w
-                        break
+                if proc_l:
+                    for w in open_visible:
+                        if w.hwnd in used_hwnds:
+                            continue
+                        if w.process_name.lower() == proc_l and w.title == title_s:
+                            found = w
+                            break
                 if found:
                     used_hwnds.add(found.hwnd)
                     slot_to_win[s_idx] = found
 
             # Lượt 2: Khớp theo process_name
             for s_item in saved_slot_items:
-                s_idx = int(s_item.get("slot_index", 0))
+                s_idx = _safe_int(s_item.get("slot_index", 0), 0)
                 if s_idx in slot_to_win:
                     continue
                 proc_l = str(s_item.get("process_name", "")).lower()
@@ -3426,7 +4052,7 @@ class ZoneLockApp:
                     )
 
             extra_wins = [w for w in open_visible if w.hwnd not in used_hwnds]
-            allow_extra = bool(self.auto_add_var.get())
+            allow_extra = self.auto_add_var.get()
 
             # Chỉ lấp app mới vào ô trống / thêm ô mới khi người dùng bật 'Tự thêm ô'
             for v_idx, v_mid, v_shield in vacant_slots:
@@ -3549,6 +4175,9 @@ class ZoneLockApp:
                 self.status_var.set(
                     f"Đã khôi phục phiên cuối & tự chia {len(slots)} phần mềm đang mở."
                 )
+        except Exception as exc:
+            presets.log_error("_restore_last_session_on_startup", exc)
+            self.status_var.set("Không thể khôi phục phiên cuối (đã bỏ qua & ghi log).")
         finally:
             self._restoring_session = False
 
@@ -3607,6 +4236,9 @@ class ZoneLockApp:
 
     def _hide_to_tray(self) -> None:
         self._cancel_main_hover()
+        if self._web_ui is not None:
+            self._web_ui.hide_window()
+            return
         try:
             self.root.attributes("-topmost", False)
         except Exception:
@@ -3614,12 +4246,16 @@ class ZoneLockApp:
         self.root.withdraw()
 
     def _show_main_window(self) -> None:
+        if self._web_ui is not None:
+            self.refresh_windows()
+            self._web_ui.show_window()
+            return
         self.root.deiconify()
         self.root.lift()
         self.root.update_idletasks()
         try:
             win32_api.set_dark_titlebar(self.root.winfo_id(), True)
-            self.root.attributes("-topmost", bool(self.lock_manager.active))
+            self.root.attributes("-topmost", self.lock_manager.active)
             if self.lock_manager.active:
                 win32_api.raise_topmost(self.root.winfo_id())
         except Exception:
@@ -3653,6 +4289,11 @@ class ZoneLockApp:
             self._row_context_menu = None
         win32_api.release_single_instance_mutex(self._instance_mutex)
         self._instance_mutex = None
+        if self._web_ui is not None:
+            try:
+                self._web_ui.destroy_window()
+            except Exception:
+                pass
         try:
             self.root.quit()
             self.root.destroy()
@@ -3660,7 +4301,13 @@ class ZoneLockApp:
             pass
 
 
+def _global_excepthook(exc_type, exc_value, exc_tb) -> None:
+    presets.log_error("Unhandled exception", exc_value)
+    sys.__excepthook__(exc_type, exc_value, exc_tb)
+
+
 def main() -> None:
+    sys.excepthook = _global_excepthook
     win32_api.enable_dpi_awareness()
     mutex = win32_api.acquire_single_instance_mutex()
     if mutex is None:
@@ -3680,6 +4327,25 @@ def main() -> None:
         return
 
     start_minimized = "--minimized" in sys.argv
+    use_tk = "--tk" in sys.argv
+    html_path = _find_resource(os.path.join("web_ui", "index.html"))
+    if not use_tk and html_path and os.path.isfile(html_path):
+        try:
+            from ui_web_bridge import WebUIController
+
+            ctrl = WebUIController(html_path=html_path, start_minimized=start_minimized)
+            ctrl.run(
+                lambda c: ZoneLockApp(
+                    tk.Tk(),
+                    start_minimized=True,
+                    instance_mutex=mutex,
+                    web_ui_controller=c,
+                )
+            )
+            return
+        except Exception as exc:
+            presets.log_error("WebUI fallback to Tkinter", exc)
+
     root = tk.Tk()
     ZoneLockApp(root, start_minimized=start_minimized, instance_mutex=mutex)
     root.mainloop()

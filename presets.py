@@ -1,11 +1,18 @@
 from dataclasses import dataclass
 import json
+import logging
+from logging.handlers import RotatingFileHandler
+import math
 import os
 import tempfile
-from typing import Any, Dict, List, Optional, Sequence, Set
+import threading
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import layout_engine
 import win32_api
+
+_LOG_LOCK = threading.Lock()
+_LOGGER: Optional[logging.Logger] = None
 
 
 @dataclass
@@ -31,7 +38,7 @@ class WorkspacePreset:
 
 def normalize_process_name(name: str) -> str:
     """Chuẩn hóa tên tiến trình (.exe) về chữ thường; trả về chuỗi rỗng nếu không hợp lệ."""
-    cleaned = str(name or "").strip().lower()
+    cleaned = (name or "").strip().lower()
     if not cleaned or cleaned == "unknown":
         return ""
     return cleaned
@@ -49,7 +56,7 @@ def sanitize_free_move_processes(raw: Any) -> List[str]:
     return sorted(seen)
 
 
-def get_presets_file_path() -> str:
+def get_app_data_dir() -> str:
     appdata = os.environ.get("APPDATA")
     base_dir = (
         os.path.join(appdata, "ZoneLock")
@@ -57,7 +64,61 @@ def get_presets_file_path() -> str:
         else os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
     )
     os.makedirs(base_dir, exist_ok=True)
-    return os.path.join(base_dir, "presets.json")
+    return base_dir
+
+
+def _get_logger() -> Optional[logging.Logger]:
+    global _LOGGER
+    if _LOGGER is not None:
+        return _LOGGER
+    with _LOG_LOCK:
+        if _LOGGER is not None:
+            return _LOGGER
+        try:
+            log_path = os.path.join(get_app_data_dir(), "zonelock.log")
+            logger = logging.getLogger("ZoneLock")
+            logger.setLevel(logging.INFO)
+            logger.propagate = False
+            if not logger.handlers:
+                handler = RotatingFileHandler(
+                    log_path,
+                    maxBytes=512 * 1024,
+                    backupCount=1,
+                    encoding="utf-8",
+                )
+                handler.setFormatter(
+                    logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
+                )
+                logger.addHandler(handler)
+            _LOGGER = logger
+        except Exception:
+            return None
+        return _LOGGER
+
+
+def log_info(message: str) -> None:
+    logger = _get_logger()
+    if logger is not None:
+        try:
+            logger.info("%s", message)
+        except Exception:
+            pass
+
+
+def log_error(context: str, exc: Optional[BaseException] = None) -> None:
+    logger = _get_logger()
+    if logger is not None:
+        try:
+            if exc is not None:
+                logger.error("%s: %s", context, exc, exc_info=(type(exc), exc, exc.__traceback__))
+            else:
+                logger.error("%s", context)
+        except Exception:
+            pass
+
+
+def get_presets_file_path() -> str:
+    return os.path.join(get_app_data_dir(), "presets.json")
 
 
 def serialize_tree(node: layout_engine.LayoutNode) -> Dict[str, Any]:
@@ -71,18 +132,38 @@ def serialize_tree(node: layout_engine.LayoutNode) -> Dict[str, Any]:
     }
 
 
+def _sanitize_weights(raw_weights: Any, count: int) -> List[float]:
+    if isinstance(raw_weights, (list, tuple)) and len(raw_weights) == count:
+        parsed: List[float] = []
+        valid = True
+        for w in raw_weights:
+            try:
+                wf = float(w)
+            except (TypeError, ValueError):
+                valid = False
+                break
+            if not math.isfinite(wf) or wf <= 0.0:
+                valid = False
+                break
+            parsed.append(wf)
+        if valid and parsed:
+            return parsed
+    return [1.0 / count] * count
+
+
 def deserialize_tree(data: Dict[str, Any]) -> layout_engine.LayoutNode:
+    if not isinstance(data, dict):
+        raise ValueError("Tree node must be a dict")
     if data.get("type") == "leaf":
         return layout_engine.LeafNode(int(data["slot_index"]))
     orientation = str(data["orientation"])
     if orientation not in ("H", "V"):
         raise ValueError(f"Invalid orientation: {orientation}")
-    children = [deserialize_tree(c) for c in data["children"]]
-    if not children:
+    raw_children = data["children"]
+    if not isinstance(raw_children, list) or not raw_children:
         raise ValueError("SplitNode must have at least one child")
-    weights = [float(w) for w in data["weights"]]
-    if len(weights) != len(children):
-        weights = [1.0 / len(children)] * len(children)
+    children = [deserialize_tree(c) for c in raw_children]
+    weights = _sanitize_weights(data.get("weights"), len(children))
     return layout_engine.SplitNode(
         orientation=orientation,
         weights=weights,
@@ -101,7 +182,8 @@ def _atomic_write_json(path: str, payload: Dict[str, Any]) -> bool:
         os.replace(tmp_path, path)
         tmp_path = None
         return True
-    except Exception:
+    except Exception as exc:
+        log_error(f"_atomic_write_json({os.path.basename(path)})", exc)
         if tmp_path and os.path.exists(tmp_path):
             try:
                 os.remove(tmp_path)
@@ -110,20 +192,34 @@ def _atomic_write_json(path: str, payload: Dict[str, Any]) -> bool:
         return False
 
 
-def load_all_presets() -> List[WorkspacePreset]:
+def load_all_presets_checked() -> Tuple[List[WorkspacePreset], bool]:
+    """Đọc toàn bộ Preset; trả về (danh_sách, đọc_thành_công) để tránh ghi đè mất dữ liệu khi lỗi JSON/IO."""
     path = get_presets_file_path()
     if not os.path.isfile(path):
-        return []
+        return [], True
     try:
         with open(path, "r", encoding="utf-8") as f:
             raw = json.load(f)
-    except Exception:
-        return []
+    except Exception as exc:
+        log_error("load_all_presets_checked read error", exc)
+        return [], False
+
+    if not isinstance(raw, dict):
+        log_error("load_all_presets_checked invalid root type (expected dict)")
+        return [], False
+
+    raw_list = raw.get("presets", [])
+    if not isinstance(raw_list, list):
+        log_error("load_all_presets_checked invalid presets field (expected list)")
+        return [], False
 
     results: List[WorkspacePreset] = []
-    for item in raw.get("presets", []):
+    for item in raw_list:
+        if not isinstance(item, dict):
+            continue
         try:
             tree = deserialize_tree(item["tree"])
+            raw_slots = item.get("slots", [])
             slots = [
                 PresetSlotRule(
                     slot_index=int(s["slot_index"]),
@@ -133,7 +229,8 @@ def load_all_presets() -> List[WorkspacePreset]:
                     read_only=bool(s.get("read_only", False)),
                     monitor_device=str(s.get("monitor_device", "")),
                 )
-                for s in item.get("slots", [])
+                for s in raw_slots
+                if isinstance(s, dict)
             ]
             raw_mt = item.get("monitor_trees")
             mon_trees = (
@@ -154,9 +251,15 @@ def load_all_presets() -> List[WorkspacePreset]:
                     free_move_processes=free_move,
                 )
             )
-        except Exception:
+        except Exception as exc:
+            log_error("load_all_presets_checked skip invalid preset entry", exc)
             continue
-    return results
+    return results, True
+
+
+def load_all_presets() -> List[WorkspacePreset]:
+    items, _ok = load_all_presets_checked()
+    return items
 
 
 def save_all_presets(presets: Sequence[WorkspacePreset]) -> bool:
@@ -198,7 +301,10 @@ def save_all_presets(presets: Sequence[WorkspacePreset]) -> bool:
 
 
 def upsert_preset(preset: WorkspacePreset) -> List[WorkspacePreset]:
-    presets = load_all_presets()
+    presets, ok = load_all_presets_checked()
+    if not ok:
+        log_error(f"upsert_preset('{preset.name}') aborted to avoid overwriting unreadable presets.json")
+        return presets
     replaced = False
     for i, p in enumerate(presets):
         if p.name.lower() == preset.name.lower():
@@ -207,13 +313,19 @@ def upsert_preset(preset: WorkspacePreset) -> List[WorkspacePreset]:
             break
     if not replaced:
         presets.append(preset)
-    save_all_presets(presets)
+    if not save_all_presets(presets):
+        log_error(f"upsert_preset('{preset.name}') failed to save presets.json")
     return presets
 
 
 def delete_preset(name: str) -> List[WorkspacePreset]:
-    presets = [p for p in load_all_presets() if p.name.lower() != name.lower()]
-    save_all_presets(presets)
+    existing, ok = load_all_presets_checked()
+    if not ok:
+        log_error(f"delete_preset('{name}') aborted to avoid overwriting unreadable presets.json")
+        return existing
+    presets = [p for p in existing if p.name.lower() != name.lower()]
+    if not save_all_presets(presets):
+        log_error(f"delete_preset('{name}') failed to save presets.json")
     return presets
 
 
@@ -264,9 +376,9 @@ def get_last_session_file_path() -> str:
     return os.path.join(os.path.dirname(get_presets_file_path()), "last_session.json")
 
 
-def save_last_session(payload: Dict[str, Any]) -> None:
+def save_last_session(payload: Dict[str, Any]) -> bool:
     """Lưu trạng thái màn hình, bố cục, khiên và danh sách app của phiên cuối."""
-    _atomic_write_json(get_last_session_file_path(), payload)
+    return _atomic_write_json(get_last_session_file_path(), payload)
 
 
 def load_last_session() -> Optional[Dict[str, Any]]:
@@ -279,6 +391,7 @@ def load_last_session() -> Optional[Dict[str, Any]]:
             data = json.load(f)
         if isinstance(data, dict):
             return data
-    except Exception:
-        pass
+        log_error("load_last_session invalid root type (expected dict)")
+    except Exception as exc:
+        log_error("load_last_session failed", exc)
     return None

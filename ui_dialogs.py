@@ -7,7 +7,7 @@ import win32_api
 
 
 class PresetNameDialog:
-    """Hộp thoại nhập tên Preset nền tối hiện đại, luôn nổi trên cùng (không bị kẹt sau Khiên/Overlay)."""
+    """Hộp thoại nhập tên Preset tối giản nền Graphite, luôn nổi trên cùng."""
 
     def __init__(self, parent: tk.Tk, default_name: str = "") -> None:
         self.result: Optional[str] = None
@@ -21,30 +21,39 @@ class PresetNameDialog:
         self.win.transient(parent)
         self.win.grab_set()
 
-        frame = tk.Frame(self.win, bg=t["bg_surface"], padx=18, pady=16)
+        frame = tk.Frame(self.win, bg=t["bg_surface"], padx=22, pady=18)
         frame.pack(fill=tk.BOTH, expand=True)
 
         tk.Label(
             frame,
             text="Lưu Workspace Preset",
             bg=t["bg_surface"],
-            fg=t["accent_light"],
+            fg=t["text_primary"],
             font=("Segoe UI", 11, "bold"),
             anchor=tk.W,
-        ).pack(fill=tk.X, pady=(0, 4))
+        ).pack(fill=tk.X, pady=(0, 3))
 
         tk.Label(
             frame,
-            text="Lưu tỉ lệ vách ngăn, danh sách app, Khiên chỉ xem & App tự do:",
+            text="Lưu tỉ lệ vách ngăn, danh sách app, Khiên chỉ xem & Tự do.",
             bg=t["bg_surface"],
             fg=t["text_secondary"],
             font=("Segoe UI", 9),
             anchor=tk.W,
-        ).pack(fill=tk.X, pady=(0, 10))
+        ).pack(fill=tk.X, pady=(0, 12))
+
+        tk.Label(
+            frame,
+            text="TÊN PRESET",
+            bg=t["bg_surface"],
+            fg=t["text_muted"],
+            font=("Segoe UI", 7, "bold"),
+            anchor=tk.W,
+        ).pack(fill=tk.X, pady=(0, 4))
 
         self.name_var = tk.StringVar(value=default_name)
-        entry = ttk.Entry(frame, textvariable=self.name_var, width=44)
-        entry.pack(fill=tk.X, pady=(0, 14))
+        entry = ttk.Entry(frame, textvariable=self.name_var, width=42)
+        entry.pack(fill=tk.X, pady=(0, 16))
         entry.select_range(0, tk.END)
         entry.focus_set()
 
@@ -52,7 +61,7 @@ class PresetNameDialog:
         btns.pack(fill=tk.X)
 
         make_button(
-            btns, "Hủy", self._cancel, variant="subtle", padx=12, pady=5
+            btns, "Hủy", self._cancel, variant="card_subtle", padx=13, pady=5
         ).pack(side=tk.RIGHT)
         make_button(
             btns,
@@ -60,7 +69,7 @@ class PresetNameDialog:
             self._ok,
             variant="primary",
             bold=True,
-            padx=14,
+            padx=15,
             pady=5,
         ).pack(side=tk.RIGHT, padx=(0, 8))
 

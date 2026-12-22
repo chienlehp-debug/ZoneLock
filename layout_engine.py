@@ -246,15 +246,142 @@ def build_preset_tree(count: int, preset_name: str = "") -> LayoutNode:
     return _build_auto_grid_for_slots(list(range(count)))
 
 
-def _split_rects_for_node(node: SplitNode, area: Rect, gap: int) -> List[Rect]:
+def _safe_ratios(weights: List[float], n: int) -> List[float]:
+    if len(weights) == n and all(math.isfinite(w) and w > 0.0 for w in weights):
+        total_w = sum(weights)
+        if total_w > 0.0 and math.isfinite(total_w):
+            return [w / total_w for w in weights]
+    return [1.0 / n] * n
+
+
+def _compute_node_min_size(
+    node: LayoutNode,
+    min_sizes: Dict[int, Tuple[int, int]],
+    gap: int,
+) -> Tuple[int, int]:
+    """Tính kích thước tối thiểu tổng hợp (min_w, min_h) của 1 nhánh cây bố cục."""
+    if isinstance(node, LeafNode):
+        mw, mh = min_sizes.get(node.slot_index, (0, 0))
+        return (max(0, mw), max(0, mh))
+    if not node.children:
+        return (0, 0)
+    child_mins = [_compute_node_min_size(c, min_sizes, gap) for c in node.children]
+    total_gap = gap * (len(node.children) - 1)
+    if node.orientation == "H":
+        return (
+            sum(w for w, _ in child_mins) + total_gap,
+            max(h for _, h in child_mins),
+        )
+    return (
+        max(w for w, _ in child_mins),
+        sum(h for _, h in child_mins) + total_gap,
+    )
+
+
+def _allocate_spans_with_mins(
+    usable: int,
+    ratios: List[float],
+    mins: List[int],
+) -> List[int]:
+    """Phân bổ pixel theo tỉ lệ ratios nhưng ưu tiên nhường chỗ cho các ô chạm kích thước tối thiểu."""
+    n = len(ratios)
+    if n <= 0:
+        return []
+    safe_mins = [max(1, m) for m in mins]
+    total_min = sum(safe_mins)
+    if usable <= n:
+        return [1] * n
+    if total_min > usable:
+        # Không đủ chỗ vật lý cho tất cả min_size -> giữ tỷ lệ dựa trên min_size để hạn chế tràn tối đa
+        span_ratios = [m / total_min for m in safe_mins]
+        alloc = [max(1, round(usable * r)) for r in span_ratios]
+        alloc[-1] = max(1, usable - sum(alloc[:-1]))
+        return alloc
+
+    fixed: List[Optional[int]] = [None] * n
+    free_indices = list(range(n))
+    rem_usable = usable
+
+    while free_indices:
+        rem_ratio_sum = sum(ratios[i] for i in free_indices)
+        desired: Dict[int, float] = {}
+        for i in free_indices:
+            share = (ratios[i] / rem_ratio_sum) if rem_ratio_sum > 0 else (1.0 / len(free_indices))
+            desired[i] = rem_usable * share
+        violated = [i for i in free_indices if desired[i] < safe_mins[i]]
+        if not violated:
+            raw_vals = {i: round(desired[i]) for i in free_indices}
+            for i in free_indices:
+                if raw_vals[i] < safe_mins[i]:
+                    raw_vals[i] = safe_mins[i]
+            diff = rem_usable - sum(raw_vals.values())
+            if diff != 0:
+                adjustable = sorted(
+                    free_indices,
+                    key=lambda idx: raw_vals[idx] - safe_mins[idx],
+                    reverse=True,
+                )
+                step = 1 if diff > 0 else -1
+                left_diff = abs(diff)
+                while left_diff > 0:
+                    progressed = False
+                    for idx in adjustable:
+                        if step < 0 and raw_vals[idx] <= safe_mins[idx]:
+                            continue
+                        raw_vals[idx] += step
+                        left_diff -= 1
+                        progressed = True
+                        if left_diff == 0:
+                            break
+                    if not progressed:
+                        break
+            for i in free_indices:
+                fixed[i] = raw_vals[i]
+            break
+        for i in violated:
+            fixed[i] = safe_mins[i]
+            rem_usable -= safe_mins[i]
+        free_indices = [i for i in free_indices if fixed[i] is None]
+
+    return [v if v is not None else 1 for v in fixed]
+
+
+def _split_rects_for_node(
+    node: SplitNode,
+    area: Rect,
+    gap: int,
+    min_sizes: Optional[Dict[int, Tuple[int, int]]] = None,
+) -> List[Rect]:
     n = len(node.children)
-    total_w = sum(node.weights)
-    ratios = [w / total_w for w in node.weights] if total_w > 0 else [1.0 / n] * n
+    if n <= 0:
+        return []
+    ratios = _safe_ratios(node.weights, n)
     total_gap = gap * (n - 1)
     rects: List[Rect] = []
 
     if node.orientation == "H":
         usable_w = max(n, area.width - total_gap)
+        req_mins = (
+            [_compute_node_min_size(c, min_sizes, gap)[0] for c in node.children]
+            if min_sizes
+            else []
+        )
+        if req_mins and any(
+            usable_w * r < m for r, m in zip(ratios, req_mins, strict=True)
+        ):
+            widths = _allocate_spans_with_mins(usable_w, ratios, req_mins)
+            cur_x = area.left
+            for i, w in enumerate(widths):
+                if i == n - 1:
+                    right = max(cur_x + 1, area.right)
+                else:
+                    remaining_slots = n - 1 - i
+                    max_right = max(cur_x + 1, area.right - remaining_slots * (1 + gap))
+                    right = min(max_right, max(cur_x + 1, cur_x + w))
+                rects.append(Rect(cur_x, area.top, right, area.bottom))
+                cur_x = right + gap
+            return rects
+
         cur_x = area.left
         for i, r in enumerate(ratios):
             if i == n - 1:
@@ -262,11 +389,32 @@ def _split_rects_for_node(node: SplitNode, area: Rect, gap: int) -> List[Rect]:
             else:
                 remaining_slots = n - 1 - i
                 max_right = max(cur_x + 1, area.right - remaining_slots * (1 + gap))
-                right = min(max_right, max(cur_x + 1, cur_x + int(round(usable_w * r))))
+                right = min(max_right, max(cur_x + 1, cur_x + round(usable_w * r)))
             rects.append(Rect(cur_x, area.top, right, area.bottom))
             cur_x = right + gap
     else:
         usable_h = max(n, area.height - total_gap)
+        req_mins = (
+            [_compute_node_min_size(c, min_sizes, gap)[1] for c in node.children]
+            if min_sizes
+            else []
+        )
+        if req_mins and any(
+            usable_h * r < m for r, m in zip(ratios, req_mins, strict=True)
+        ):
+            heights = _allocate_spans_with_mins(usable_h, ratios, req_mins)
+            cur_y = area.top
+            for i, h in enumerate(heights):
+                if i == n - 1:
+                    bottom = max(cur_y + 1, area.bottom)
+                else:
+                    remaining_slots = n - 1 - i
+                    max_bottom = max(cur_y + 1, area.bottom - remaining_slots * (1 + gap))
+                    bottom = min(max_bottom, max(cur_y + 1, cur_y + h))
+                rects.append(Rect(area.left, cur_y, area.right, bottom))
+                cur_y = bottom + gap
+            return rects
+
         cur_y = area.top
         for i, r in enumerate(ratios):
             if i == n - 1:
@@ -274,7 +422,7 @@ def _split_rects_for_node(node: SplitNode, area: Rect, gap: int) -> List[Rect]:
             else:
                 remaining_slots = n - 1 - i
                 max_bottom = max(cur_y + 1, area.bottom - remaining_slots * (1 + gap))
-                bottom = min(max_bottom, max(cur_y + 1, cur_y + int(round(usable_h * r))))
+                bottom = min(max_bottom, max(cur_y + 1, cur_y + round(usable_h * r)))
             rects.append(Rect(area.left, cur_y, area.right, bottom))
             cur_y = bottom + gap
 
@@ -282,7 +430,10 @@ def _split_rects_for_node(node: SplitNode, area: Rect, gap: int) -> List[Rect]:
 
 
 def compute_tree_layout(
-    tree: LayoutNode, area: Rect, gap: int = 0
+    tree: LayoutNode,
+    area: Rect,
+    gap: int = 0,
+    min_sizes: Optional[Dict[int, Tuple[int, int]]] = None,
 ) -> Tuple[Dict[int, Rect], List[DividerInfo]]:
     """Tính tọa độ từng ô (theo slot_index) và danh sách vách ngăn có thể kéo."""
     rects: Dict[int, Rect] = {}
@@ -293,7 +444,7 @@ def compute_tree_layout(
             rects[node.slot_index] = cur_area
             return
 
-        child_rects = _split_rects_for_node(node, cur_area, gap)
+        child_rects = _split_rects_for_node(node, cur_area, gap, min_sizes=min_sizes)
         half_bar = max(6, gap // 2)
         for i in range(len(node.children) - 1):
             c_cur = child_rects[i]
@@ -314,7 +465,7 @@ def compute_tree_layout(
                 )
             )
 
-        for child, child_rect in zip(node.children, child_rects):
+        for child, child_rect in zip(node.children, child_rects, strict=True):
             _walk(child, child_rect)
 
     _walk(tree, area)
@@ -329,13 +480,7 @@ def apply_divider_drag(divider: DividerInfo, pos: int, gap: int = 0) -> None:
     if i < 0 or i + 1 >= n:
         return
 
-    total_w = sum(node.weights)
-    if total_w <= 0:
-        node.weights = [1.0 / n] * n
-        total_w = 1.0
-    elif abs(total_w - 1.0) > 1e-6:
-        node.weights = [w / total_w for w in node.weights]
-
+    node.weights = _safe_ratios(node.weights, n)
     area = divider.container_rect
     child_rects = _split_rects_for_node(node, area, gap)
     pair_start = child_rects[i].left if node.orientation == "H" else child_rects[i].top
@@ -392,6 +537,21 @@ def collect_tree_slots(node: Optional[LayoutNode]) -> List[int]:
     return out
 
 
+def swap_slots_in_tree(node: LayoutNode, slot_a: int, slot_b: int) -> LayoutNode:
+    """Đổi chỗ 2 ô slot_a và slot_b trong cây, giữ nguyên toàn bộ cấu trúc và tỉ lệ."""
+    if isinstance(node, LeafNode):
+        if node.slot_index == slot_a:
+            return LeafNode(slot_b)
+        if node.slot_index == slot_b:
+            return LeafNode(slot_a)
+        return node
+    return SplitNode(
+        orientation=node.orientation,
+        weights=list(node.weights),
+        children=[swap_slots_in_tree(c, slot_a, slot_b) for c in node.children],
+    )
+
+
 def remove_slot_from_tree(
     node: Optional[LayoutNode], slot_index: int
 ) -> Optional[LayoutNode]:
@@ -403,7 +563,7 @@ def remove_slot_from_tree(
 
     new_children: List[LayoutNode] = []
     new_weights: List[float] = []
-    for child, w in zip(node.children, node.weights):
+    for child, w in zip(node.children, _safe_ratios(node.weights, len(node.children)), strict=True):
         updated = remove_slot_from_tree(child, slot_index)
         if updated is not None:
             new_children.append(updated)
@@ -658,7 +818,7 @@ def apply_window_resize_to_tree(
         if isinstance(node, LeafNode):
             return node.slot_index == slot_index
         child_rects = _split_rects_for_node(node, cur_area, gap)
-        for i, (child, cr) in enumerate(zip(node.children, child_rects)):
+        for i, (child, cr) in enumerate(zip(node.children, child_rects, strict=True)):
             if _find_path(child, cr):
                 path.append((node, i, cur_area))
                 return True
@@ -702,7 +862,7 @@ def apply_window_resize_to_tree(
                 return True
         return False
 
-    half_gap = int(round(gap / 2.0))
+    half_gap = round(gap / 2.0)
 
     # Kiểm tra cạnh trái/phải (trục H)
     if abs(dr) > edge_thresh and abs(dl) <= anchor_tol:

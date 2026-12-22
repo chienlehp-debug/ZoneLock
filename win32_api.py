@@ -59,8 +59,6 @@ DWMWA_EXTENDED_FRAME_BOUNDS = 9
 DWMWA_CLOAKED = 14
 DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19
 DWMWA_USE_IMMERSIVE_DARK_MODE = 20
-DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19
-DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 ERROR_ACCESS_DENIED = 5
@@ -87,6 +85,7 @@ OBJID_WINDOW = 0
 CHILDID_SELF = 0
 
 WM_QUIT = 0x0012
+WM_GETMINMAXINFO = 0x0024
 WM_HOTKEY = 0x0312
 WM_GETICON = 0x007F
 ICON_SMALL = 0
@@ -168,6 +167,16 @@ class SHFILEINFOW(ctypes.Structure):
         ("dwAttributes", wintypes.DWORD),
         ("szDisplayName", wintypes.WCHAR * 260),
         ("szTypeName", wintypes.WCHAR * 80),
+    ]
+
+
+class MINMAXINFO(ctypes.Structure):
+    _fields_ = [
+        ("ptReserved", wintypes.POINT),
+        ("ptMaxSize", wintypes.POINT),
+        ("ptMaxPosition", wintypes.POINT),
+        ("ptMinTrackSize", wintypes.POINT),
+        ("ptMaxTrackSize", wintypes.POINT),
     ]
 
 
@@ -430,14 +439,6 @@ dwmapi.DwmSetWindowAttribute.argtypes = [
 ]
 dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
 
-dwmapi.DwmSetWindowAttribute.argtypes = [
-    wintypes.HWND,
-    wintypes.DWORD,
-    ctypes.c_void_p,
-    wintypes.DWORD,
-]
-dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
-
 kernel32.GetCurrentThreadId.argtypes = []
 kernel32.GetCurrentThreadId.restype = wintypes.DWORD
 
@@ -486,6 +487,8 @@ if shcore is not None:
         ctypes.POINTER(wintypes.UINT),
     ]
     shcore.GetDpiForMonitor.restype = ctypes.c_long
+    shcore.SetProcessDpiAwareness.argtypes = [ctypes.c_int]
+    shcore.SetProcessDpiAwareness.restype = ctypes.c_long
 
 
 @dataclass
@@ -571,12 +574,14 @@ def enable_dpi_awareness() -> None:
     except Exception:
         pass
     try:
-        if shcore is not None:
-            shcore.SetProcessDpiAwareness(2)
+        if shcore is not None and shcore.SetProcessDpiAwareness(2) == 0:
             return
     except Exception:
         pass
-    user32.SetProcessDPIAware()
+    try:
+        user32.SetProcessDPIAware()
+    except Exception:
+        pass
 
 
 def is_running_as_admin() -> bool:
@@ -656,7 +661,7 @@ def _get_monitor_dpi_percent(hmon: int) -> int:
             hmon, MDT_EFFECTIVE_DPI, ctypes.byref(dpi_x), ctypes.byref(dpi_y)
         )
         if hr == 0 and dpi_x.value > 0:
-            return int(round(dpi_x.value * 100 / 96))
+            return round(dpi_x.value * 100 / 96)
     except Exception:
         pass
     return 100
@@ -759,7 +764,7 @@ def is_alt_key_down() -> bool:
 def get_cursor_pos() -> Tuple[int, int]:
     pt = wintypes.POINT()
     if user32.GetCursorPos(ctypes.byref(pt)):
-        return (int(pt.x), int(pt.y))
+        return (pt.x, pt.y)
     return (0, 0)
 
 
@@ -776,12 +781,16 @@ def minimize_window(hwnd: int) -> None:
 
 def get_root_hwnd(widget_hwnd: int) -> int:
     root = user32.GetAncestor(widget_hwnd, GA_ROOT)
-    return int(root) if root else int(widget_hwnd)
+    return int(root) if root else widget_hwnd
 
 
 def configure_shield_overlay_hwnd(widget_hwnd: int) -> None:
     """Cấu hình lớp Khiên Read-Only không cướp focus và ẩn khỏi Taskbar."""
+    if not widget_hwnd:
+        return
     hwnd = get_root_hwnd(widget_hwnd)
+    if not is_window_alive(hwnd):
+        return
     ex_style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
     new_style = ex_style | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED
     user32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_style)
@@ -847,7 +856,11 @@ def set_dark_titlebar(widget_hwnd: int, enabled: bool = True) -> None:
 
 def set_click_through(widget_hwnd: int, click_through: bool) -> None:
     """Bật/tắt xuyên chuột (WS_EX_TRANSPARENT) phục vụ Smart Unlock khi giữ phím Alt."""
+    if not widget_hwnd:
+        return
     hwnd = get_root_hwnd(widget_hwnd)
+    if not is_window_alive(hwnd):
+        return
     ex_style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
     if click_through:
         new_style = ex_style | WS_EX_TRANSPARENT | WS_EX_LAYERED
@@ -1000,7 +1013,7 @@ def _get_hicon_for_app(hwnd: int, exe_path: str = "") -> Tuple[int, bool]:
                 50,
                 ctypes.byref(res),
             ) and res.value:
-                return (int(res.value), False)
+                return (res.value, False)
 
         for idx in (GCLP_HICON, GCLP_HICONSM):
             h = _get_class_long_ptr(hwnd, idx)
@@ -1306,6 +1319,61 @@ def get_invisible_border_offsets_cached(
     return pads
 
 
+def get_window_min_track_size(
+    hwnd: int,
+    border_cache: Optional[Dict[Tuple[int, int], Tuple[int, int, int, int]]] = None,
+) -> Tuple[int, int]:
+    """Đọc kích thước tối thiểu thực tế (khung hiển thị DWM) qua WM_GETMINMAXINFO."""
+    if not hwnd or not is_window_alive(hwnd):
+        return (0, 0)
+    mmi = MINMAXINFO()
+    res = ctypes.c_size_t(0)
+    try:
+        ok = user32.SendMessageTimeoutW(
+            hwnd,
+            WM_GETMINMAXINFO,
+            0,
+            ctypes.addressof(mmi),
+            SMTO_ABORTIFHUNG,
+            50,
+            ctypes.byref(res),
+        )
+    except Exception:
+        return (0, 0)
+    if not ok:
+        return (0, 0)
+    raw_w = int(mmi.ptMinTrackSize.x)
+    raw_h = int(mmi.ptMinTrackSize.y)
+    if raw_w <= 0 and raw_h <= 0:
+        return (0, 0)
+    if raw_w > 16384 or raw_h > 16384:
+        return (0, 0)
+    pad_l, pad_t, pad_r, pad_b = get_invisible_border_offsets_cached(hwnd, border_cache)
+    vis_w = max(0, raw_w - pad_l - pad_r) if raw_w > 0 else 0
+    vis_h = max(0, raw_h - pad_t - pad_b) if raw_h > 0 else 0
+    return (vis_w, vis_h)
+
+
+def clamp_rect_to_bounds(
+    target: Rect, actual_w: int, actual_h: int, bounds: Optional[Rect]
+) -> Rect:
+    """Kẹp vị trí góc trên-trái để cửa sổ chạm min_size không tràn ra ngoài vùng màn hình."""
+    left = target.left
+    top = target.top
+    if bounds is not None:
+        if actual_w > target.width:
+            if left + actual_w > bounds.right:
+                left = bounds.right - actual_w
+            if left < bounds.left:
+                left = bounds.left
+        if actual_h > target.height:
+            if top + actual_h > bounds.bottom:
+                top = bounds.bottom - actual_h
+            if top < bounds.top:
+                top = bounds.top
+    return Rect(left, top, left + actual_w, top + actual_h)
+
+
 def _wait_until_restored(hwnd: int, timeout: float = 0.25) -> None:
     if not user32.IsIconic(hwnd) and not user32.IsZoomed(hwnd):
         return
@@ -1334,6 +1402,9 @@ def _set_window_pos_checked(
 def batch_move_windows_quick(
     items: List[Tuple[int, Rect]],
     border_cache: Optional[Dict[Tuple[int, int], Tuple[int, int, int, int]]] = None,
+    skip_min_max: bool = False,
+    known_clamps: Optional[Dict[int, Tuple[int, int, int, int]]] = None,
+    bounds_by_hwnd: Optional[Dict[int, Rect]] = None,
 ) -> Dict[int, MoveResult]:
     """
     Di chuyển & thay đổi kích thước đồng thời nhiều cửa sổ trong 1 frame DWM bằng DeferWindowPos.
@@ -1348,16 +1419,21 @@ def batch_move_windows_quick(
 
     for hwnd, target in items:
         if not user32.IsWindow(hwnd) or not user32.IsWindowVisible(hwnd):
+            results[hwnd] = MoveResult(hwnd, False, "Cửa sổ không hiển thị hoặc đã đóng")
             continue
         if user32.IsIconic(hwnd) or user32.IsZoomed(hwnd):
-            results[hwnd] = move_window_exact(hwnd, target, quick=True)
+            if skip_min_max:
+                continue
+            b_rect = bounds_by_hwnd.get(hwnd) if bounds_by_hwnd else None
+            results[hwnd] = move_window_exact(hwnd, target, quick=True, bounds=b_rect)
             continue
 
         src_mon = user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
         dst_rect_w = wintypes.RECT(target.left, target.top, target.right, target.bottom)
         dst_mon = user32.MonitorFromRect(ctypes.byref(dst_rect_w), MONITOR_DEFAULTTONEAREST)
         if src_mon != dst_mon:
-            results[hwnd] = move_window_exact(hwnd, target, quick=True)
+            b_rect = bounds_by_hwnd.get(hwnd) if bounds_by_hwnd else None
+            results[hwnd] = move_window_exact(hwnd, target, quick=True, bounds=b_rect)
             continue
 
         pad_l, pad_t, pad_r, pad_b = get_invisible_border_offsets_cached(hwnd, border_cache)
@@ -1386,6 +1462,7 @@ def batch_move_windows_quick(
             win_r = wintypes.RECT()
             actual_obj: Optional[Rect] = target
             min_warn = False
+            b_rect = bounds_by_hwnd.get(hwnd) if bounds_by_hwnd else None
             if user32.GetWindowRect(hwnd, ctypes.byref(win_r)):
                 pl, pt, pr, pb = get_invisible_border_offsets_cached(hwnd, border_cache)
                 actual_obj = Rect(
@@ -1394,18 +1471,70 @@ def batch_move_windows_quick(
                     win_r.right - pr,
                     win_r.bottom - pb,
                 )
+                exp_w = target.width
+                exp_h = target.height
+                if known_clamps and hwnd in known_clamps:
+                    min_w, min_h, max_w, max_h = known_clamps[hwnd]
+                    exp_w = max(exp_w, min_w)
+                    if max_w > 0:
+                        exp_w = min(exp_w, max_w)
+                    exp_h = max(exp_h, min_h)
+                    if max_h > 0:
+                        exp_h = min(exp_h, max_h)
+                exp_rect = clamp_rect_to_bounds(target, exp_w, exp_h, b_rect)
                 # Nếu EndDeferWindowPos trả True nhưng vị trí/kích thước không đổi (UIPI chặn âm thầm)
                 if (
-                    abs(actual_obj.left - target.left) > 4
-                    or abs(actual_obj.top - target.top) > 4
-                    or abs(actual_obj.width - target.width) > 6
-                    or abs(actual_obj.height - target.height) > 6
+                    abs(actual_obj.left - exp_rect.left) > 4
+                    or abs(actual_obj.top - exp_rect.top) > 4
+                    or abs(actual_obj.width - exp_w) > 6
+                    or abs(actual_obj.height - exp_h) > 6
                 ):
-                    ok_single, err_single = _set_window_pos_checked(hwnd, ax, ay, aw, ah, flags)
+                    retry_rect = clamp_rect_to_bounds(
+                        target, actual_obj.width, actual_obj.height, b_rect
+                    )
+                    if (
+                        actual_obj.width > target.width + 4
+                        or actual_obj.height > target.height + 4
+                    ) and (
+                        retry_rect.left != target.left or retry_rect.top != target.top
+                    ):
+                        ok_single, err_single = _set_window_pos_checked(
+                            hwnd,
+                            retry_rect.left - pl,
+                            retry_rect.top - pt,
+                            actual_obj.width + pl + pr,
+                            actual_obj.height + pt + pb,
+                            flags,
+                        )
+                    else:
+                        ok_single, err_single = _set_window_pos_checked(
+                            hwnd, ax, ay, aw, ah, flags
+                        )
                     if not ok_single:
                         results[hwnd] = MoveResult(hwnd, False, error_reason=err_single)
                         continue
                     actual_obj = get_extended_frame_rect(hwnd) or actual_obj
+                if b_rect is not None and (
+                    actual_obj.width > target.width + 4
+                    or actual_obj.height > target.height + 4
+                ):
+                    clamped = clamp_rect_to_bounds(
+                        target, actual_obj.width, actual_obj.height, b_rect
+                    )
+                    if (
+                        abs(clamped.left - actual_obj.left) > 1
+                        or abs(clamped.top - actual_obj.top) > 1
+                    ):
+                        ok_cl, _err_cl = _set_window_pos_checked(
+                            hwnd,
+                            clamped.left - pl,
+                            clamped.top - pt,
+                            actual_obj.width + pl + pr,
+                            actual_obj.height + pt + pb,
+                            flags,
+                        )
+                        if ok_cl:
+                            actual_obj = get_extended_frame_rect(hwnd) or clamped
                 if (actual_obj.width > target.width + 6) or (
                     actual_obj.height > target.height + 6
                 ):
@@ -1417,8 +1546,35 @@ def batch_move_windows_quick(
 
     # Fallback an toàn nếu có cửa sổ Elevated (UIPI) trộn chung khiến EndDeferWindowPos thất bại
     for hwnd, target, ax, ay, aw, ah in prepared:
+        b_rect = bounds_by_hwnd.get(hwnd) if bounds_by_hwnd else None
         ok, err_msg = _set_window_pos_checked(hwnd, ax, ay, aw, ah, flags)
         actual_obj = get_extended_frame_rect(hwnd) if ok else None
+        if (
+            ok
+            and actual_obj is not None
+            and b_rect is not None
+            and (
+                actual_obj.width > target.width + 4
+                or actual_obj.height > target.height + 4
+            )
+        ):
+            clamped = clamp_rect_to_bounds(
+                target, actual_obj.width, actual_obj.height, b_rect
+            )
+            if (
+                abs(clamped.left - actual_obj.left) > 1
+                or abs(clamped.top - actual_obj.top) > 1
+            ):
+                pl, pt, pr, pb = get_invisible_border_offsets_cached(hwnd, border_cache)
+                if _set_window_pos_checked(
+                    hwnd,
+                    clamped.left - pl,
+                    clamped.top - pt,
+                    actual_obj.width + pl + pr,
+                    actual_obj.height + pt + pb,
+                    flags,
+                )[0]:
+                    actual_obj = get_extended_frame_rect(hwnd) or clamped
         min_warn = bool(
             actual_obj
             and (
@@ -1432,14 +1588,19 @@ def batch_move_windows_quick(
     return results
 
 
-def move_window_exact(hwnd: int, target: Rect, quick: bool = False) -> MoveResult:
+def move_window_exact(
+    hwnd: int,
+    target: Rect,
+    quick: bool = False,
+    bounds: Optional[Rect] = None,
+) -> MoveResult:
     if not user32.IsWindow(hwnd):
         return MoveResult(hwnd, False, "Cửa sổ đã bị đóng")
 
     was_restored = False
     if user32.IsIconic(hwnd) or user32.IsZoomed(hwnd):
         user32.ShowWindow(hwnd, SW_RESTORE)
-        _wait_until_restored(hwnd, timeout=0.14 if quick else 0.25)
+        _wait_until_restored(hwnd, timeout=0.14 if quick else 0.30)
         was_restored = True
 
     flags = SWP_NOZORDER | SWP_NOACTIVATE
@@ -1475,14 +1636,15 @@ def move_window_exact(hwnd: int, target: Rect, quick: bool = False) -> MoveResul
         ctypes.byref(actual_ext),
         ctypes.sizeof(actual_ext),
     )
-    if hr == 0 and cross_monitor and not quick:
+    if hr == 0 and cross_monitor:
         if (
-            abs(actual_ext.left - target.left) > 2
-            or abs(actual_ext.top - target.top) > 2
-            or abs(actual_ext.right - target.right) > 2
-            or abs(actual_ext.bottom - target.bottom) > 2
+            abs(actual_ext.left - target.left) > 3
+            or abs(actual_ext.top - target.top) > 3
+            or abs(actual_ext.right - target.right) > 3
+            or abs(actual_ext.bottom - target.bottom) > 3
         ):
-            time.sleep(0.025)
+            if not quick:
+                time.sleep(0.025)
             pad_l, pad_t, pad_r, pad_b = _get_invisible_border_offsets(hwnd)
             _set_window_pos_checked(
                 hwnd,
@@ -1505,8 +1667,30 @@ def move_window_exact(hwnd: int, target: Rect, quick: bool = False) -> MoveResul
         actual_rect_obj = Rect(
             actual_ext.left, actual_ext.top, actual_ext.right, actual_ext.bottom
         )
-        actual_w = actual_ext.right - actual_ext.left
-        actual_h = actual_ext.bottom - actual_ext.top
+        # Nếu cửa sổ chạm min_size khiến vượt biên màn hình -> kéo lùi vào trong bounds
+        if bounds is not None and (
+            actual_rect_obj.width > target.width + 4
+            or actual_rect_obj.height > target.height + 4
+        ):
+            clamped = clamp_rect_to_bounds(
+                target, actual_rect_obj.width, actual_rect_obj.height, bounds
+            )
+            if (
+                abs(clamped.left - actual_rect_obj.left) > 1
+                or abs(clamped.top - actual_rect_obj.top) > 1
+            ):
+                ok_cl, _err_cl = _set_window_pos_checked(
+                    hwnd,
+                    clamped.left - pad_l,
+                    clamped.top - pad_t,
+                    actual_rect_obj.width + pad_l + pad_r,
+                    actual_rect_obj.height + pad_t + pad_b,
+                    flags,
+                )
+                if ok_cl:
+                    actual_rect_obj = get_extended_frame_rect(hwnd) or clamped
+        actual_w = actual_rect_obj.width
+        actual_h = actual_rect_obj.height
         if (actual_w > target.width + 6) or (actual_h > target.height + 6):
             min_size_warn = True
 

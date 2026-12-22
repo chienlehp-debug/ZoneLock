@@ -6,6 +6,8 @@ if os.path.exists('app.ico'):
     _datas.append(('app.ico', '.'))
 if os.path.exists('assets'):
     _datas.append(('assets', 'assets'))
+if os.path.exists('web_ui'):
+    _datas.append(('web_ui', 'web_ui'))
 
 a = Analysis(
     ['main.py'],
@@ -17,12 +19,15 @@ a = Analysis(
         'ui_theme',
         'ui_dialogs',
         'ui_main_view',
+        'ui_web_bridge',
+        'webview',
         'win32_api',
         'layout_engine',
         'lock_manager',
         'overlays',
         'presets',
         'tray_icon',
+        'tray_popup',
         'PIL',
         'PIL.Image',
         'PIL.ImageDraw',

@@ -1,0 +1,972 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ZoneLock</title>
+<style>
+  :root {
+    --font: "Segoe UI", system-ui, -apple-system, sans-serif;
+    --mono: "Consolas", "Cascadia Mono", ui-monospace, monospace;
+    /* Refined modern radii (reduced from bubbly pills per user feedback) */
+    --r-win: 16px;
+    --r-card: 12px;
+    --r-row: 10px;
+    --r-ctrl: 8px;
+    --r-badge: 6px;
+  }
+
+  /* DARK — Obsidian + Deep Crimson (100% solid opaque for maximum clarity) */
+  body[data-theme="dark"] {
+    --win-bg: #121215;
+    --win-rim: #2E2E35;
+    --win-shadow: 0 18px 44px rgba(0, 0, 0, 0.52);
+    --glass: #1A1A1E;
+    --glass-strong: #232328;
+    --glass-border: #2C2C33;
+    --glass-hover: #29292F;
+    --select-bg: #232328;
+    --fg: #F5F5F6;
+    --fg-sub: #B0B0B8;
+    --fg-muted: #82828C;
+    --crimson: #B91C2E;
+    --crimson-hover: #CF2337;
+    --crimson-soft: #2B1519;
+    --crimson-border: #6B2834;
+    --crimson-fg: #FFFFFF;
+    --crimson-text: #FDA4AF;
+    --amber-soft: #261E11;
+    --amber-border: #5E471B;
+    --amber-fg: #FDE68A;
+    --cta-bg: #B91C2E;
+    --cta-fg: #FFFFFF;
+    --cta-hover: #CF2337;
+    --tab-active-bg: #F4F4F5;
+    --tab-active-fg: #141517;
+    --danger-bg: #232328;
+    --danger-fg: #FCA5A5;
+    --danger-border: #7F2D3A;
+    --danger-hover: #3B181E;
+    --toggle-off: #34343C;
+    --toggle-on: #B91C2E;
+    --toggle-knob-on: #FFFFFF;
+    --scroll-thumb: #3A3A44;
+    --modal-bg: #1A1A1E;
+  }
+
+  /* LIGHT — Studio Off-White + Deep Crimson + Jet Black (100% solid opaque) */
+  body[data-theme="light"] {
+    --win-bg: #F3F3F5;
+    --win-rim: #D7D8DD;
+    --win-shadow: 0 18px 44px rgba(15, 18, 22, 0.16);
+    --glass: #FFFFFF;
+    --glass-strong: #FFFFFF;
+    --glass-border: #E0E1E6;
+    --glass-hover: #F7F7F9;
+    --select-bg: #FFFFFF;
+    --fg: #141517;
+    --fg-sub: #4F5259;
+    --fg-muted: #767A83;
+    --crimson: #A81426;
+    --crimson-hover: #BF1B2F;
+    --crimson-soft: #FBECEF;
+    --crimson-border: #E2ACB5;
+    --crimson-fg: #FFFFFF;
+    --crimson-text: #8F1020;
+    --amber-soft: #FEF6E0;
+    --amber-border: #E8C97F;
+    --amber-fg: #854D0E;
+    --cta-bg: #A81426;
+    --cta-fg: #FFFFFF;
+    --cta-hover: #BF1B2F;
+    --tab-active-bg: #141517;
+    --tab-active-fg: #FFFFFF;
+    --danger-bg: #141517;
+    --danger-fg: #FFFFFF;
+    --danger-border: #141517;
+    --danger-hover: #2A2C30;
+    --toggle-off: #D2D4DA;
+    --toggle-on: #A81426;
+    --toggle-knob-on: #FFFFFF;
+    --scroll-thumb: #C5C7CE;
+    --modal-bg: #FFFFFF;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  input, select { user-select: text; }
+
+  html, body {
+    width: 100%; height: 100%;
+    background: transparent;
+    overflow: hidden;
+    font-family: var(--font);
+    color: var(--fg);
+  }
+
+  .window {
+    width: 100%; height: 100%;
+    border-radius: var(--r-win);
+    background: var(--win-bg);
+    border: 1px solid var(--win-rim);
+    box-shadow: var(--win-shadow);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+  }
+
+  /* Thin custom scrollbar */
+  ::-webkit-scrollbar { width: 5px; height: 5px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 99px; }
+
+  /* HEADER (draggable) */
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px 10px;
+    gap: 10px;
+  }
+  .brand {
+    display: flex; align-items: center; gap: 9px;
+    min-width: 0;
+  }
+  .logo-box {
+    width: 28px; height: 28px;
+    border-radius: 8px;
+    overflow: hidden;
+    display: grid; place-items: center;
+    background: linear-gradient(135deg, #B91C2E, #7F0E1B);
+    color: #fff; font: 800 11px var(--font);
+    flex-shrink: 0;
+  }
+  .logo-box img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .brand-name { font-size: 15px; font-weight: 700; letter-spacing: -0.015em; }
+  .brand-ver {
+    font-size: 10.5px; font-weight: 600;
+    color: var(--fg-muted);
+    padding: 2px 7px;
+    border-radius: var(--r-badge);
+    background: var(--glass);
+    border: 1px solid var(--glass-border);
+  }
+  .status-badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px;
+    border-radius: var(--r-badge);
+    background: var(--glass);
+    border: 1px solid var(--glass-border);
+    font-size: 11.5px; font-weight: 600;
+    color: var(--fg-sub);
+    margin-left: 4px;
+  }
+  .status-badge.locked {
+    background-color: var(--crimson);
+    background-image: repeating-linear-gradient(
+      -45deg, transparent, transparent 5px, rgba(255,255,255,0.08) 5px, rgba(255,255,255,0.08) 7px
+    );
+    border-color: var(--crimson);
+    color: #FFFFFF;
+  }
+  .status-dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: var(--fg-muted);
+  }
+  .status-badge.locked .status-dot {
+    background: #FFFFFF;
+    box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.24);
+  }
+  .admin-btn {
+    padding: 4px 9px;
+    border-radius: var(--r-badge);
+    font: 600 11px var(--font);
+    border: 1px solid var(--glass-border);
+    background: var(--glass);
+    color: var(--fg-sub);
+    cursor: pointer;
+    transition: background 140ms ease;
+  }
+  .admin-btn:hover { background: var(--glass-hover); color: var(--fg); }
+  .admin-btn.ok {
+    background: var(--crimson-soft);
+    border-color: var(--crimson-border);
+    color: var(--crimson-text);
+    cursor: default;
+  }
+
+  .hdr-right { display: flex; align-items: center; gap: 6px; }
+  .search-box {
+    display: flex; align-items: center; gap: 7px;
+    padding: 6px 10px;
+    width: 210px;
+    border-radius: var(--r-ctrl);
+    background: var(--glass);
+    border: 1px solid var(--glass-border);
+    transition: all 140ms ease;
+  }
+  .search-box:focus-within {
+    background: var(--glass-strong);
+    border-color: var(--crimson-border);
+  }
+  .search-box input {
+    border: 0; outline: 0; background: transparent;
+    color: var(--fg); font: 400 12px var(--font); width: 100%;
+  }
+  .search-box input::placeholder { color: var(--fg-muted); }
+
+  .clear-x {
+    border: 0; background: transparent; color: var(--fg-muted);
+    cursor: pointer; font: 700 13px var(--font); line-height: 1;
+    display: none; padding: 0 2px;
+  }
+  .clear-x.show { display: inline-block; }
+  .clear-x:hover { color: var(--fg); }
+
+  .icon-btn {
+    width: 30px; height: 30px;
+    border-radius: var(--r-ctrl);
+    border: 1px solid var(--glass-border);
+    background: var(--glass);
+    color: var(--fg-sub);
+    display: grid; place-items: center;
+    cursor: pointer;
+    transition: all 140ms ease;
+  }
+  .icon-btn:hover { background: var(--glass-hover); color: var(--fg); }
+  .icon-btn.close:hover {
+    background: rgba(239, 68, 68, 0.85);
+    border-color: rgba(239, 68, 68, 0.85);
+    color: #fff;
+  }
+
+  /* BODY */
+  .body {
+    flex: 1; min-height: 0;
+    display: grid;
+    grid-template-columns: 1fr 312px;
+    gap: 12px;
+    padding: 0 16px 10px;
+  }
+
+  /* LEFT */
+  .left { display: flex; flex-direction: column; min-height: 0; }
+  .tab-row {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 8px;
+  }
+  .seg-tabs {
+    display: inline-flex; gap: 3px;
+    padding: 3px;
+    border-radius: 10px;
+    background: var(--glass);
+    border: 1px solid var(--glass-border);
+  }
+  .seg-tab {
+    border: 0; cursor: pointer;
+    padding: 5px 12px;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--fg-sub);
+    font: 600 11.5px var(--font);
+    transition: all 150ms ease;
+  }
+  .seg-tab.active { background: var(--tab-active-bg); color: var(--tab-active-fg); }
+  .seg-tab span { opacity: 0.7; margin-left: 4px; font-weight: 500; }
+
+  .quick-links { display: flex; gap: 5px; }
+  .ctrl-btn {
+    border: 1px solid var(--glass-border);
+    background: var(--glass);
+    color: var(--fg-sub);
+    padding: 5px 10px;
+    border-radius: var(--r-ctrl);
+    font: 500 11.5px var(--font);
+    cursor: pointer;
+    transition: all 140ms ease;
+  }
+  .ctrl-btn:hover { background: var(--glass-hover); color: var(--fg); }
+  .ctrl-btn.disabled { opacity: 0.4; pointer-events: none; }
+
+  .win-list {
+    flex: 1; min-height: 0;
+    overflow-y: auto;
+    display: flex; flex-direction: column; gap: 6px;
+    padding-right: 3px;
+  }
+
+  .empty-state {
+    flex: 1;
+    display: grid; place-items: center;
+    border-radius: var(--r-card);
+    border: 1px dashed var(--glass-border);
+    color: var(--fg-muted);
+    font-size: 12.5px;
+  }
+
+  .win-card {
+    display: grid;
+    grid-template-columns: 34px 1fr auto;
+    align-items: center;
+    gap: 11px;
+    padding: 8px 12px;
+    border-radius: var(--r-row);
+    background: var(--glass);
+    border: 1px solid var(--glass-border);
+    transition: all 150ms ease;
+    cursor: pointer;
+  }
+  .win-card:hover { background: var(--glass-hover); }
+  .win-card.focused { box-shadow: inset 0 0 0 1px var(--crimson-border); }
+  .win-card.selected {
+    background: var(--crimson-soft);
+    border-color: var(--crimson-border);
+  }
+  .win-card.free {
+    background: var(--amber-soft);
+    border-color: var(--amber-border);
+  }
+  .win-card.min { opacity: 0.62; }
+
+  .app-avatar {
+    width: 34px; height: 34px;
+    border-radius: 8px;
+    display: grid; place-items: center;
+    font: 700 11px var(--font);
+    color: #fff;
+    background: var(--glass-strong);
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+  .app-avatar img { width: 24px; height: 24px; object-fit: contain; display: block; }
+
+  .win-meta { min-width: 0; }
+  .win-top { display: flex; align-items: center; gap: 6px; margin-bottom: 1px; }
+  .proc { font-size: 12.5px; font-weight: 700; }
+  .badge {
+    font: 600 10px var(--font);
+    padding: 1px 6px;
+    border-radius: var(--r-badge);
+    background: var(--glass-strong);
+    color: var(--fg-sub);
+    border: 1px solid var(--glass-border);
+  }
+  .badge.mint { background: var(--crimson); color: var(--crimson-fg); border-color: transparent; }
+  .badge.amber { background: var(--amber-soft); color: var(--amber-fg); border-color: var(--amber-border); }
+  .title {
+    font-size: 11.5px; color: var(--fg-sub);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  .card-actions { display: flex; align-items: center; gap: 5px; }
+  .row-btn {
+    border: 1px solid var(--glass-border);
+    background: var(--glass);
+    color: var(--fg-sub);
+    padding: 4px 10px;
+    border-radius: 7px;
+    font: 600 11px var(--font);
+    cursor: pointer;
+    transition: all 130ms ease;
+  }
+  .row-btn:hover { background: var(--glass-hover); color: var(--fg); }
+  .row-btn.on-lock { background: var(--cta-bg); color: var(--cta-fg); border-color: transparent; }
+  .row-btn.on-free { background: #F59E0B; color: #1A1305; border-color: transparent; }
+
+  .list-footer {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-top: 8px;
+  }
+  .list-tools { display: flex; gap: 5px; }
+
+  /* RIGHT INSPECTOR */
+  .inspector {
+    border-radius: var(--r-card);
+    background: var(--glass);
+    border: 1px solid var(--glass-border);
+    padding: 10px 12px;
+    display: flex; flex-direction: column; gap: 7px;
+    overflow-y: auto;
+  }
+  .sec-title {
+    font: 700 10px var(--font);
+    letter-spacing: 0.08em;
+    color: var(--fg-muted);
+    text-transform: uppercase;
+    margin-bottom: 5px;
+  }
+  .field-lbl {
+    font: 500 11px var(--font);
+    color: var(--fg-sub);
+    margin: 0 0 3px 1px;
+  }
+  select.glass-input, input.glass-input {
+    width: 100%;
+    padding: 6px 10px;
+    border-radius: var(--r-ctrl);
+    background: var(--glass-strong);
+    border: 1px solid var(--glass-border);
+    color: var(--fg);
+    font: 500 11.5px var(--font);
+    outline: none;
+    margin-bottom: 6px;
+  }
+  select.glass-input option { background: var(--select-bg); color: var(--fg); }
+  select.glass-input:focus, input.glass-input:focus { border-color: var(--crimson-border); }
+
+  .row-inline { display: flex; gap: 5px; align-items: center; }
+  .row-inline input.glass-input, .row-inline select.glass-input { margin-bottom: 0; }
+  .gap-input { width: 52px !important; text-align: center; font-family: var(--mono) !important; }
+
+  .divider { height: 1px; background: var(--glass-border); }
+
+  .btn {
+    border: 1px solid var(--glass-border);
+    background: var(--glass-strong);
+    color: var(--fg);
+    padding: 7px 12px;
+    border-radius: var(--r-ctrl);
+    font: 600 11.5px var(--font);
+    cursor: pointer;
+    transition: all 140ms ease;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  }
+  .btn:hover { background: var(--glass-hover); }
+  .btn.flex { flex: 1; }
+  .btn.primary {
+    background-color: var(--cta-bg);
+    background-image: repeating-linear-gradient(
+      -45deg, transparent, transparent 6px, rgba(255,255,255,0.065) 6px, rgba(255,255,255,0.065) 8px
+    );
+    color: var(--cta-fg);
+    border-color: transparent;
+    padding: 8px 16px;
+  }
+  .btn.primary:hover { background-color: var(--cta-hover); }
+  .btn.danger {
+    background: var(--danger-bg);
+    color: var(--danger-fg);
+    border-color: var(--danger-border);
+  }
+  .btn.danger:hover { background: var(--danger-hover); }
+  .btn.disabled { opacity: 0.40; pointer-events: none; }
+
+  .shield-row {
+    display: flex; flex-wrap: wrap; gap: 6px;
+    margin-bottom: 4px;
+  }
+  .shield-chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 4px 9px;
+    border-radius: var(--r-badge);
+    border: 1px solid var(--glass-border);
+    background: var(--glass-strong);
+    color: var(--fg-sub);
+    font: 600 11px var(--font);
+    cursor: pointer;
+    transition: all 140ms ease;
+  }
+  .shield-chip.on {
+    background: var(--amber-soft);
+    border-color: var(--amber-border);
+    color: var(--amber-fg);
+  }
+
+  .toggle-row {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 3px 1px;
+    font-size: 11.5px; color: var(--fg);
+    cursor: pointer;
+  }
+  .switch {
+    width: 30px; height: 17px;
+    border-radius: 99px;
+    background: var(--toggle-off);
+    padding: 2px;
+    transition: background 160ms ease;
+    flex-shrink: 0;
+  }
+  .switch::after {
+    content: "";
+    display: block; width: 13px; height: 13px;
+    border-radius: 50%; background: #fff;
+    transition: transform 160ms ease, background 160ms ease;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.22);
+  }
+  .toggle-row.on .switch { background: var(--toggle-on); }
+  .toggle-row.on .switch::after {
+    transform: translateX(13px);
+    background: var(--toggle-knob-on);
+  }
+
+  .author-chip {
+    margin-top: auto;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 6px 10px;
+    border-radius: var(--r-ctrl);
+    background: var(--glass);
+    border: 1px solid var(--glass-border);
+    font-size: 11px; color: var(--fg-sub);
+    cursor: pointer;
+    transition: background 140ms ease;
+  }
+  .author-chip:hover { background: var(--glass-hover); color: var(--fg); }
+
+  /* FOOTER */
+  .footer {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 9px 16px 11px;
+    border-top: 1px solid var(--glass-border);
+    background: var(--glass);
+    gap: 12px;
+  }
+  .footer-left { min-width: 0; flex: 1; }
+  .footer-status {
+    font-size: 12px; color: var(--fg-sub);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .footer-hint { font-size: 10.5px; color: var(--fg-muted); margin-top: 2px; }
+  .kbd {
+    font: 600 10px var(--mono);
+    padding: 1px 5px; border-radius: 5px;
+    background: var(--glass-strong);
+    border: 1px solid var(--glass-border);
+    color: var(--fg-sub);
+  }
+  .footer-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+  /* SAVE PRESET MODAL */
+  .modal-backdrop {
+    position: fixed; inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(6px);
+    display: none;
+    align-items: center; justify-content: center;
+    z-index: 50;
+    border-radius: var(--r-win);
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    width: 390px;
+    border-radius: var(--r-card);
+    background: var(--modal-bg);
+    border: 1px solid var(--win-rim);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+    padding: 18px;
+  }
+  .modal h3 { font-size: 14px; margin-bottom: 4px; }
+  .modal p { font-size: 12px; color: var(--fg-sub); margin-bottom: 12px; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+</style>
+</head>
+<body data-theme="light">
+<div class="window">
+  <!-- HEADER -->
+  <header class="header pywebview-drag-region">
+    <div class="brand">
+      <div class="logo-box" id="appLogo">ZL</div>
+      <span class="brand-name" id="appName">ZoneLock</span>
+      <span class="brand-ver" id="appVer">3.2</span>
+      <div class="status-badge" id="statusBadge">
+        <span class="status-dot"></span>
+        <span id="lockBadgeText">Sẵn sàng</span>
+      </div>
+      <button class="admin-btn" id="adminBtn">Chạy Admin</button>
+    </div>
+
+    <div class="hdr-right">
+      <div class="search-box">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--fg-muted);flex-shrink:0"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+        <input id="searchInput" type="text" placeholder="Tìm cửa sổ..." />
+        <button class="clear-x" id="clearSearchBtn" title="Xóa tìm kiếm">×</button>
+      </div>
+      <button class="icon-btn" id="refreshBtn" title="Quét lại (F5)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+      </button>
+      <button class="icon-btn" id="themeBtn" title="Đổi Sáng / Tối">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+      </button>
+      <button class="icon-btn" id="minBtn" title="Thu xuống khay">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M5 12h14"/></svg>
+      </button>
+      <button class="icon-btn close" id="closeBtn" title="Ẩn xuống khay hệ thống">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- BODY -->
+  <div class="body">
+    <section class="left">
+      <div class="tab-row">
+        <div class="seg-tabs" id="segTabs"></div>
+        <div class="quick-links">
+          <button class="ctrl-btn" id="selAllBtn">Chọn hết</button>
+          <button class="ctrl-btn" id="clearSelBtn">Bỏ chọn</button>
+        </div>
+      </div>
+
+      <div class="win-list" id="winList"></div>
+
+      <div class="list-footer">
+        <div class="list-tools">
+          <button class="ctrl-btn" id="moveUpBtn">↑ Lên</button>
+          <button class="ctrl-btn" id="moveDownBtn">↓ Xuống</button>
+          <button class="ctrl-btn" id="swapMonBtn">⇄ Đổi màn</button>
+          <button class="ctrl-btn" id="clearFreeBtn">Bỏ tự do hết</button>
+        </div>
+        <button class="ctrl-btn" id="trayBtn">Thu khay</button>
+      </div>
+    </section>
+
+    <aside class="inspector">
+      <div>
+        <div class="sec-title">Bố cục</div>
+        <div class="field-lbl">Màn hình đích</div>
+        <select class="glass-input" id="monitorSelect"></select>
+        <div class="field-lbl">Mẫu chia vùng</div>
+        <select class="glass-input" id="presetSelect"></select>
+        <div class="row-inline" style="margin-bottom:5px">
+          <span class="field-lbl" style="margin:0">Khe (px)</span>
+          <input class="glass-input gap-input" id="gapInput" type="number" min="0" max="32" value="0" />
+          <select class="glass-input" id="screenTargetSelect" style="flex:1"></select>
+        </div>
+        <div class="row-inline">
+          <select class="glass-input" id="screenOrientSelect" style="width:98px">
+            <option value="Theo Hàng">Theo Hàng</option>
+            <option value="Theo Cột">Theo Cột</option>
+          </select>
+          <input class="glass-input" id="screenPatternInput" placeholder="1+2" style="flex:1;font-family:var(--mono)" />
+          <button class="ctrl-btn" id="applyPatternBtn">Áp</button>
+        </div>
+      </div>
+
+      <div class="divider"></div>
+
+      <div>
+        <div class="sec-title">Workspace Preset</div>
+        <select class="glass-input" id="savedPresetSelect"></select>
+        <div class="row-inline">
+          <button class="btn flex" id="loadPresetBtn">Nạp &amp; Khóa</button>
+          <button class="btn" id="savePresetBtn">Lưu</button>
+          <button class="btn" id="delPresetBtn">Xóa</button>
+        </div>
+      </div>
+
+      <div class="divider"></div>
+
+      <div>
+        <div class="sec-title">Khiên &amp; Tùy chọn</div>
+        <div class="shield-row" id="shieldRow"></div>
+        <div class="toggle-row" data-opt="layout_frozen"><span>Khóa bố cục (chống co kéo)</span><span class="switch"></span></div>
+        <div class="toggle-row" data-opt="auto_add"><span>Tự thêm ô khi mở app mới</span><span class="switch"></span></div>
+        <div class="toggle-row" data-opt="show_floating_pill"><span>Hiện thanh điều khiển nổi</span><span class="switch"></span></div>
+        <div class="toggle-row" data-opt="auto_minimize"><span>Tự thu khay khi khóa</span><span class="switch"></span></div>
+        <div class="toggle-row" data-opt="auto_hide_panel"><span>Tự ẩn bảng khi di chuột ra xa</span><span class="switch"></span></div>
+        <div class="toggle-row" data-opt="autostart"><span>Khởi động cùng Windows</span><span class="switch"></span></div>
+      </div>
+
+      <div class="author-chip" id="authorChip">
+        <span>CLV · Zalo 0394 096 677</span>
+        <span>↗</span>
+      </div>
+    </aside>
+  </div>
+
+  <!-- FOOTER -->
+  <footer class="footer">
+    <div class="footer-left">
+      <div class="footer-status" id="footerStatus">Sẵn sàng</div>
+      <div class="footer-hint">Khẩn cấp: <span class="kbd">Ctrl+Alt+Shift+R</span> · Chuột phải icon khay để mở menu nhanh</div>
+    </div>
+    <div class="footer-actions">
+      <button class="btn" id="editBtn">Sửa vách ngăn</button>
+      <button class="btn" id="tileOnlyBtn">Chỉ chia</button>
+      <button class="btn primary" id="applyBtn">Chia &amp; Khóa</button>
+      <button class="btn danger disabled" id="unlockBtn">Mở khóa</button>
+    </div>
+  </footer>
+</div>
+
+<!-- SAVE PRESET MODAL -->
+<div class="modal-backdrop" id="presetModal">
+  <div class="modal">
+    <h3>Lưu Workspace Preset</h3>
+    <p>Lưu tỉ lệ vách ngăn, danh sách app, Khiên chỉ xem và Tự do.</p>
+    <div class="field-lbl">TÊN PRESET</div>
+    <input class="glass-input" id="presetNameInput" type="text" placeholder="Ví dụ: CNC + SketchUp" />
+    <div class="modal-actions">
+      <button class="btn" id="modalCancelBtn">Hủy</button>
+      <button class="btn primary" id="modalOkBtn">Lưu Preset</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const api = () => (window.pywebview && window.pywebview.api) ? window.pywebview.api : null;
+let state = null;
+let focusedHwnd = null;
+let searchTimer = null;
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+
+function avatarColor(name) {
+  const palette = ["#0284C7","#15803D","#D97706","#2563EB","#059669","#7C3AED","#BE123C","#475569"];
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
+  return palette[h % palette.length];
+}
+
+function shortName(name) {
+  const base = (name || "APP").replace(/\.exe$/i, "").replace(/[^a-zA-Z0-9]/g, "");
+  return (base.slice(0, 2) || "AP").toUpperCase();
+}
+
+function applyState(s) {
+  if (!s) return;
+  state = s;
+  if (s.app_name) document.getElementById("appName").textContent = s.app_name;
+  if (s.app_version) document.getElementById("appVer").textContent = s.app_version;
+  if (s.app_icon_url) {
+    document.getElementById("appLogo").innerHTML = `<img src="${s.app_icon_url}" alt="">`;
+  }
+
+  const badge = document.getElementById("statusBadge");
+  badge.className = "status-badge" + (s.locked ? " locked" : "");
+  document.getElementById("lockBadgeText").textContent = s.locked ? `Đang khóa ${s.locked_slot_count} ô` : "Sẵn sàng";
+
+  const adminBtn = document.getElementById("adminBtn");
+  if (s.is_admin) {
+    adminBtn.textContent = "Admin";
+    adminBtn.className = "admin-btn ok";
+    adminBtn.onclick = null;
+  } else {
+    adminBtn.textContent = "Chạy Admin";
+    adminBtn.className = "admin-btn";
+    adminBtn.onclick = () => api()?.elevate_admin();
+  }
+
+  document.getElementById("footerStatus").textContent = s.status_text || "";
+
+  // Tabs
+  const counts = s.counts || { all: 0, selected: 0, free: 0 };
+  document.getElementById("segTabs").innerHTML = [
+    ["all", "Tất cả", counts.all],
+    ["selected", "Đã chọn", counts.selected],
+    ["free", "Tự do", counts.free],
+  ].map(([k, l, n]) =>
+    `<button class="seg-tab ${s.filter_mode === k ? "active" : ""}" onclick="callApi('set_filter','${k}')">${l}<span>${n}</span></button>`
+  ).join("");
+
+  // Window list
+  const list = document.getElementById("winList");
+  if (!s.windows || !s.windows.length) {
+    list.innerHTML = `<div class="empty-state">Không có cửa sổ nào khớp bộ lọc.</div>`;
+  } else {
+    list.innerHTML = s.windows.map(w => {
+      const cls = w.is_free ? "free" : (w.is_selected ? "selected" : (w.is_minimized ? "min" : ""));
+      const foc = focusedHwnd === w.hwnd ? " focused" : "";
+      const av = w.icon_url
+        ? `<img src="${w.icon_url}" alt="">`
+        : `<span style="width:100%;height:100%;display:grid;place-items:center;background:${avatarColor(w.process_name)}">${esc(shortName(w.process_name))}</span>`;
+      const badges = [];
+      if (w.is_selected && w.slot_label) badges.push(`<span class="badge mint">${esc(w.slot_label)}</span>`);
+      if (w.is_selected && w.monitor_label) badges.push(`<span class="badge">${esc(w.monitor_label)}</span>`);
+      if (w.is_free_proc) badges.push(`<span class="badge amber">Tự do (App)</span>`);
+      else if (w.is_free_win) badges.push(`<span class="badge amber">Tự do</span>`);
+      else if (w.is_locked) badges.push(`<span class="badge mint">Đang khóa</span>`);
+      else if (w.is_minimized) badges.push(`<span class="badge">Thu nhỏ</span>`);
+      return `
+        <div class="win-card ${cls}${foc}" onclick="focusRow(${w.hwnd})" ondblclick="callApi('toggle_hwnd', ${w.hwnd})">
+          <div class="app-avatar">${av}</div>
+          <div class="win-meta">
+            <div class="win-top">
+              <span class="proc">${esc(w.process_name)}</span>
+              ${badges.join("")}
+            </div>
+            <div class="title" title="${esc(w.title)}">${esc(w.title)}</div>
+          </div>
+          <div class="card-actions" onclick="event.stopPropagation()">
+            <button class="row-btn ${w.is_selected ? "on-lock" : ""}" onclick="focusRow(${w.hwnd},true);callApi('toggle_hwnd', ${w.hwnd})">${w.is_selected ? "✓ Khóa" : "Khóa"}</button>
+            <button class="row-btn ${w.is_free ? "on-free" : ""}" onclick="focusRow(${w.hwnd},true);callApi('toggle_free_hwnd', ${w.hwnd})" oncontextmenu="event.preventDefault();callApi('toggle_free_process', '${esc(w.process_name).replace(/'/g, "\\'")}')">Tự do</button>
+          </div>
+        </div>`;
+    }).join("");
+  }
+
+  // Dropdowns
+  fillSelect("monitorSelect", s.monitor_options, s.monitor_var);
+  fillSelect("presetSelect", s.preset_options, s.preset_var);
+  fillSelect("screenTargetSelect", s.screen_targets, s.screen_target_var);
+  fillSelect("savedPresetSelect", s.saved_presets.length ? s.saved_presets : [""], s.saved_preset_var, !s.saved_presets.length ? "(Chưa có preset)" : null);
+
+  if (document.activeElement !== document.getElementById("gapInput")) {
+    document.getElementById("gapInput").value = s.gap;
+  }
+  document.getElementById("screenOrientSelect").value = s.screen_orient_var || "Theo Hàng";
+  if (document.activeElement !== document.getElementById("screenPatternInput")) {
+    document.getElementById("screenPatternInput").value = s.screen_pattern_var || "";
+  }
+
+  // Shields
+  document.getElementById("shieldRow").innerHTML = (s.shield_monitors || []).map(m =>
+    `<button class="shield-chip ${m.enabled ? "on" : ""}" onclick="callApi('toggle_monitor_shield', ${m.id})">${m.enabled ? "●" : "○"} ${esc(m.label)}</button>`
+  ).join("");
+
+  // Option toggles
+  document.querySelectorAll("[data-opt]").forEach(el => {
+    const key = el.getAttribute("data-opt");
+    el.classList.toggle("on", Boolean(s.options && s.options[key]));
+  });
+
+  // Buttons enabled/disabled
+  setDis("swapMonBtn", !s.is_multi_mode);
+  setDis("clearFreeBtn", !(s.free_count > 0));
+  setDis("loadPresetBtn", !s.saved_presets.length);
+  setDis("delPresetBtn", !s.saved_presets.length);
+  setDis("applyBtn", !s.can_apply);
+  setDis("tileOnlyBtn", !s.can_apply);
+  setDis("editBtn", !s.can_edit);
+  setDis("unlockBtn", !s.locked);
+
+  // Sync search clear X
+  const si = document.getElementById("searchInput");
+  if (document.activeElement !== si && si.value !== (s.search || "")) si.value = s.search || "";
+  document.getElementById("clearSearchBtn").classList.toggle("show", Boolean(si.value));
+}
+
+function setDis(id, dis) {
+  document.getElementById(id).classList.toggle("disabled", Boolean(dis));
+}
+
+function fillSelect(id, options, value, emptyLabel = null) {
+  const el = document.getElementById(id);
+  const opts = options && options.length ? options : [""];
+  const sig = JSON.stringify(opts) + "|" + (emptyLabel || "");
+  if (el.dataset.sig !== sig) {
+    el.innerHTML = opts.map(o => `<option value="${esc(o)}">${esc(o || emptyLabel || "")}</option>`).join("");
+    el.dataset.sig = sig;
+  }
+  el.value = value || opts[0] || "";
+}
+
+function focusRow(hwnd, quiet = false) {
+  focusedHwnd = hwnd;
+  if (!quiet) applyState(state);
+}
+
+async function callApi(method, ...args) {
+  const a = api();
+  if (!a || typeof a[method] !== "function") return;
+  try {
+    const res = await a[method](...args);
+    if (res && typeof res === "object" && "windows" in res) applyState(res);
+  } catch (err) {
+    console.error("API error:", method, err);
+  }
+}
+
+window.__zlApplyState = applyState;
+
+// Theme persistence + sync Tray menu theme
+function setTheme(t, notify = true) {
+  document.body.dataset.theme = t;
+  try { localStorage.setItem("zl_theme", t); } catch (_) {}
+  if (notify) callApi("set_theme", t);
+}
+try {
+  const savedTheme = localStorage.getItem("zl_theme");
+  if (savedTheme === "light" || savedTheme === "dark") setTheme(savedTheme, false);
+} catch (_) {}
+
+// Events
+document.getElementById("themeBtn").onclick = () => setTheme(document.body.dataset.theme === "dark" ? "light" : "dark", true);
+document.getElementById("refreshBtn").onclick = () => callApi("refresh");
+document.getElementById("minBtn").onclick = () => callApi("hide_to_tray");
+document.getElementById("closeBtn").onclick = () => callApi("hide_to_tray");
+document.getElementById("trayBtn").onclick = () => callApi("hide_to_tray");
+document.getElementById("selAllBtn").onclick = () => callApi("select_all");
+document.getElementById("clearSelBtn").onclick = () => callApi("clear_selection");
+document.getElementById("clearFreeBtn").onclick = () => callApi("clear_free_all");
+document.getElementById("moveUpBtn").onclick = () => callApi("move_slot", -1, focusedHwnd);
+document.getElementById("moveDownBtn").onclick = () => callApi("move_slot", 1, focusedHwnd);
+document.getElementById("swapMonBtn").onclick = () => callApi("cycle_monitor", focusedHwnd);
+document.getElementById("editBtn").onclick = () => callApi("open_divider_editor");
+document.getElementById("tileOnlyBtn").onclick = () => callApi("apply_tiling", false);
+document.getElementById("applyBtn").onclick = () => callApi("apply_tiling", true);
+document.getElementById("unlockBtn").onclick = () => callApi("unlock_all");
+document.getElementById("authorChip").onclick = () => callApi("open_author_zalo");
+
+document.getElementById("searchInput").addEventListener("input", e => {
+  const val = e.target.value;
+  document.getElementById("clearSearchBtn").classList.toggle("show", Boolean(val));
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => callApi("set_search", val), 90);
+});
+document.getElementById("clearSearchBtn").onclick = () => {
+  document.getElementById("searchInput").value = "";
+  document.getElementById("clearSearchBtn").classList.remove("show");
+  callApi("set_search", "");
+};
+
+document.getElementById("monitorSelect").onchange = e => callApi("set_monitor_mode", e.target.value);
+document.getElementById("presetSelect").onchange = e => callApi("set_preset", e.target.value);
+document.getElementById("gapInput").onchange = e => callApi("set_gap", Number(e.target.value) || 0);
+document.getElementById("screenTargetSelect").onchange = e => callApi("set_screen_target", e.target.value);
+document.getElementById("applyPatternBtn").onclick = () => {
+  callApi(
+    "apply_custom_pattern",
+    document.getElementById("screenTargetSelect").value,
+    document.getElementById("screenOrientSelect").value,
+    document.getElementById("screenPatternInput").value
+  );
+};
+document.getElementById("loadPresetBtn").onclick = () => callApi("load_preset", document.getElementById("savedPresetSelect").value);
+document.getElementById("delPresetBtn").onclick = () => callApi("delete_preset", document.getElementById("savedPresetSelect").value);
+
+document.querySelectorAll("[data-opt]").forEach(el => {
+  el.onclick = () => {
+    const key = el.getAttribute("data-opt");
+    const next = !el.classList.contains("on");
+    callApi("set_option", key, next);
+  };
+});
+
+// Modal save preset
+const modal = document.getElementById("presetModal");
+const nameInput = document.getElementById("presetNameInput");
+document.getElementById("savePresetBtn").onclick = () => {
+  nameInput.value = document.getElementById("savedPresetSelect").value || "";
+  modal.classList.add("open");
+  setTimeout(() => { nameInput.focus(); nameInput.select(); }, 30);
+};
+document.getElementById("modalCancelBtn").onclick = () => modal.classList.remove("open");
+document.getElementById("modalOkBtn").onclick = async () => {
+  const n = nameInput.value.trim();
+  if (!n) return;
+  modal.classList.remove("open");
+  await callApi("save_preset", n);
+};
+nameInput.addEventListener("keydown", e => {
+  if (e.key === "Enter") document.getElementById("modalOkBtn").click();
+  if (e.key === "Escape") modal.classList.remove("open");
+});
+
+window.addEventListener("keydown", e => {
+  if (e.key === "F5") { e.preventDefault(); callApi("refresh"); }
+  if (e.ctrlKey && e.key === "Enter") { e.preventDefault(); callApi("apply_tiling", true); }
+});
+
+window.addEventListener("pywebviewready", () => {
+  callApi("set_theme", document.body.dataset.theme || "light");
+  callApi("get_state");
+});
+if (api()) {
+  callApi("set_theme", document.body.dataset.theme || "light");
+  callApi("get_state");
+}
+</script>
+</body>
+</html>

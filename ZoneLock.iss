@@ -1,5 +1,5 @@
 #define MyAppName "ZoneLock"
-#define MyAppVersion "3.1"
+#define MyAppVersion "3.2"
 #define MyAppExeName "ZoneLock.exe"
 #ifndef SourceDir
   #define SourceDir "dist\ZoneLock"

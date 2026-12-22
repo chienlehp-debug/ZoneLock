@@ -6,6 +6,7 @@ import queue
 import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
+import presets
 from version import APP_NAME, APP_VERSION
 import win32_api
 
@@ -18,7 +19,9 @@ WM_DESTROY = 0x0002
 WM_CLOSE = 0x0010
 WM_SETTINGCHANGE = 0x001A
 WM_DISPLAYCHANGE = 0x007E
+WM_TIMER = 0x0113
 SPI_SETWORKAREA = 0x002F
+TIMER_RETRY_TRAY_ID = 77
 WM_USER = 0x0400
 WM_TRAYICON = WM_USER + 20
 WM_TRAY_UPDATE_TIP = WM_USER + 21
@@ -90,6 +93,8 @@ class TrayMenuState:
     slot_shields: Tuple[TrayShieldSlotItem, ...] = ()
     free_move_processes: Tuple[str, ...] = ()
     locked_processes: Tuple[str, ...] = ()
+    free_move_hwnds: Tuple[int, ...] = ()
+    locked_hwnds: Tuple[int, ...] = ()
     preset_names: Tuple[str, ...] = ()
 
 
@@ -261,6 +266,12 @@ user32.TranslateMessage.restype = wintypes.BOOL
 user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
 user32.DispatchMessageW.restype = ctypes.c_ssize_t
 
+user32.SetTimer.argtypes = [wintypes.HWND, ctypes.c_size_t, wintypes.UINT, ctypes.c_void_p]
+user32.SetTimer.restype = ctypes.c_size_t
+
+user32.KillTimer.argtypes = [wintypes.HWND, ctypes.c_size_t]
+user32.KillTimer.restype = wintypes.BOOL
+
 shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
 shell32.Shell_NotifyIconW.restype = wintypes.BOOL
 
@@ -311,6 +322,52 @@ def build_free_move_menu_entries(
     return [(proc_l, label, is_free) for _, _, proc_l, label, is_free in entries]
 
 
+def build_free_move_window_menu_entries(
+    state: TrayMenuState,
+    live_windows: List[win32_api.WindowInfo],
+) -> List[Tuple[int, str, bool]]:
+    """
+    Tổng hợp danh sách từng cửa sổ riêng lẻ (HWND) cho submenu 'Di chuyển tự do':
+    Trả về danh sách (hwnd, label, is_free) đã sắp xếp:
+    1. Cửa sổ đang bật Tự do (riêng cửa sổ hoặc cả app)
+    2. Cửa sổ đang bị khóa trong lưới
+    3. Cửa sổ khác đang mở
+    """
+    free_procs = {p.lower() for p in state.free_move_processes if p}
+    free_hwnds = set(state.free_move_hwnds)
+    locked_hwnds = set(state.locked_hwnds)
+    entries: List[Tuple[int, str, str, int, str, bool]] = []
+    for w in live_windows:
+        proc_raw = (w.process_name or "").strip() or "Unknown"
+        proc_l = proc_raw.lower()
+        title_raw = (w.title or "").strip().replace("\r", " ").replace("\n", " ")
+        title_short = title_raw[:42] + ("…" if len(title_raw) > 42 else "")
+        base_label = f"{proc_raw} — {title_short}" if title_short else proc_raw
+
+        is_free_win = w.hwnd in free_hwnds
+        is_free_proc = proc_l in free_procs
+        is_free = is_free_win or is_free_proc
+        is_locked = w.hwnd in locked_hwnds
+
+        if is_free_win:
+            suffix = "  [Tự do]"
+            group = 0
+        elif is_free_proc:
+            suffix = "  [Tự do • cả app]"
+            group = 0
+        elif is_locked:
+            suffix = "  [Đang khóa]"
+            group = 1
+        else:
+            suffix = ""
+            group = 2
+
+        entries.append((group, proc_l, title_short.lower(), w.hwnd, f"{base_label}{suffix}", is_free))
+
+    entries.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+    return [(hwnd, label, is_free) for _, _, _, hwnd, label, is_free in entries]
+
+
 def format_tray_tooltip(state: TrayMenuState) -> str:
     if state.is_locked:
         tip = f"{APP_NAME} v{APP_VERSION} — Đang khóa {state.active_slot_count} ô (Chuột phải để điều khiển)"
@@ -343,6 +400,7 @@ class SystemTrayController:
         on_toggle_slot_shield: Optional[Callable[[int], Any]] = None,
         on_clear_all_shields: Optional[Callable[[], Any]] = None,
         on_toggle_free_move: Optional[Callable[[str], Any]] = None,
+        on_toggle_free_move_hwnd: Optional[Callable[[int], Any]] = None,
         on_clear_all_free_move: Optional[Callable[[], Any]] = None,
         on_load_preset: Optional[Callable[[str], Any]] = None,
     ) -> None:
@@ -370,6 +428,8 @@ class SystemTrayController:
             self.callbacks["CLEAR_SHIELDS"] = on_clear_all_shields
         if on_toggle_free_move is not None:
             self.callbacks["TOGGLE_FREE_MOVE"] = on_toggle_free_move
+        if on_toggle_free_move_hwnd is not None:
+            self.callbacks["TOGGLE_FREE_MOVE_HWND"] = on_toggle_free_move_hwnd
         if on_clear_all_free_move is not None:
             self.callbacks["CLEAR_FREE_MOVE"] = on_clear_all_free_move
         if on_load_preset is not None:
@@ -385,6 +445,14 @@ class SystemTrayController:
         self._poll_job: Optional[str] = None
         self._thread: Optional[threading.Thread] = None
         self._running = False
+        self._popup: Optional[Any] = None
+        self._ui_theme: str = "light"
+
+    def set_theme(self, theme: str) -> None:
+        if theme in ("light", "dark"):
+            self._ui_theme = theme
+            if self._popup is not None:
+                self._popup.set_theme(theme)
 
     def update_state(self, state: TrayMenuState) -> None:
         """Cập nhật snapshot trạng thái mới từ luồng UI chính (an toàn đa luồng)."""
@@ -409,6 +477,11 @@ class SystemTrayController:
 
     def stop(self) -> None:
         self._running = False
+        if self._popup is not None:
+            try:
+                self._popup.close()
+            except Exception:
+                pass
         if self._poll_job:
             try:
                 self.root.after_cancel(self._poll_job)
@@ -424,25 +497,36 @@ class SystemTrayController:
     def _poll_queue(self) -> None:
         if not self._running:
             return
-        while True:
-            try:
-                item = self._queue.get_nowait()
-            except queue.Empty:
-                break
-            if isinstance(item, tuple):
-                action, arg = item
-                cb = self.callbacks.get(action)
-                if cb:
-                    if arg is None:
-                        cb()
+        try:
+            while True:
+                try:
+                    item = self._queue.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    if isinstance(item, tuple):
+                        action, arg = item
+                        if action == "OPEN_MENU":
+                            self._open_modern_popup(arg[0], arg[1])
+                            continue
+                        cb = self.callbacks.get(action)
+                        if cb:
+                            if arg is None:
+                                cb()
+                            else:
+                                cb(arg)
                     else:
-                        cb(arg)
-            else:
-                cb = self.callbacks.get(item)
-                if cb:
-                    cb()
-        if self._running:
-            self._poll_job = self.root.after(100, self._poll_queue)
+                        cb = self.callbacks.get(item)
+                        if cb:
+                            cb()
+                except Exception as exc:
+                    presets.log_error(f"SystemTrayController callback({item!r})", exc)
+        finally:
+            if self._running:
+                try:
+                    self._poll_job = self.root.after(100, self._poll_queue)
+                except Exception as exc:
+                    presets.log_error("SystemTrayController._poll_queue reschedule", exc)
 
     def _load_icon(self) -> Tuple[int, bool]:
         if self.icon_path and os.path.isfile(self.icon_path):
@@ -454,6 +538,34 @@ class SystemTrayController:
             if h:
                 return int(h), True
         return int(user32.LoadIconW(None, ctypes.c_void_p(IDI_APPLICATION))), False
+
+    def _open_modern_popup(self, x: int, y: int) -> None:
+        try:
+            from tray_popup import TrayPopupMenu
+
+            if self._popup is None:
+                self._popup = TrayPopupMenu(self.root, theme=self._ui_theme)
+            else:
+                self._popup.set_theme(self._ui_theme)
+            try:
+                live_wins = win32_api.scan_open_windows(exclude_pid=os.getpid())
+            except Exception:
+                live_wins = []
+            win_entries = build_free_move_window_menu_entries(self._state, live_wins)
+            proc_entries = build_free_move_menu_entries(self._state, live_wins)
+
+            def _dispatch(action: str, arg: Any) -> None:
+                cb = self.callbacks.get(action)
+                if cb is None:
+                    return
+                if arg is None:
+                    cb()
+                else:
+                    cb(arg)
+
+            self._popup.show(x, y, self._state, _dispatch, win_entries, proc_entries)
+        except Exception as exc:
+            presets.log_error("SystemTrayController._open_modern_popup", exc)
 
     def _show_context_menu(self, hwnd: int) -> None:
         state = self._state
@@ -585,27 +697,20 @@ class SystemTrayController:
                     )
                 _attach_sub(hmenu, sub_shield, "🛡 Khiên chỉ xem")
 
-            # --- 5. Submenu App di chuyển tự do ---
+            # --- 5. Submenu Di chuyển tự do (từng cửa sổ riêng lẻ + submenu cả phần mềm) ---
             sub_free = _create_sub()
             if sub_free:
                 try:
                     live_wins = win32_api.scan_open_windows(exclude_pid=os.getpid())
                 except Exception:
                     live_wins = []
+                win_entries = build_free_move_window_menu_entries(state, live_wins)
                 fm_entries = build_free_move_menu_entries(state, live_wins)
-                if fm_entries:
-                    for proc_l, label, is_free in fm_entries:
+                if win_entries:
+                    for whwnd, wlabel, is_free in win_entries:
                         flags = MF_STRING | (MF_CHECKED if is_free else 0)
-                        cid = _alloc_cmd("TOGGLE_FREE_MOVE", proc_l)
-                        user32.AppendMenuW(sub_free, flags, cid, label)
-                    if state.free_move_processes:
-                        user32.AppendMenuW(sub_free, MF_SEPARATOR, 0, None)
-                        user32.AppendMenuW(
-                            sub_free,
-                            MF_STRING,
-                            CMD_CLEAR_FREE_MOVE,
-                            f"↺ Bỏ tự do tất cả ({len(state.free_move_processes)} app)",
-                        )
+                        cid = _alloc_cmd("TOGGLE_FREE_MOVE_HWND", whwnd)
+                        user32.AppendMenuW(sub_free, flags, cid, wlabel)
                 else:
                     user32.AppendMenuW(
                         sub_free,
@@ -613,10 +718,30 @@ class SystemTrayController:
                         0,
                         "(Không tìm thấy cửa sổ nào đang mở)",
                     )
+
+                if fm_entries:
+                    user32.AppendMenuW(sub_free, MF_SEPARATOR, 0, None)
+                    sub_free_proc = _create_sub()
+                    if sub_free_proc:
+                        for proc_l, label, is_free in fm_entries:
+                            flags = MF_STRING | (MF_CHECKED if is_free else 0)
+                            cid = _alloc_cmd("TOGGLE_FREE_MOVE", proc_l)
+                            user32.AppendMenuW(sub_free_proc, flags, cid, label)
+                        _attach_sub(sub_free, sub_free_proc, "📁 Áp dụng cho cả phần mềm (.exe)")
+
+                free_total = len(state.free_move_processes) + len(state.free_move_hwnds)
+                if free_total:
+                    user32.AppendMenuW(sub_free, MF_SEPARATOR, 0, None)
+                    user32.AppendMenuW(
+                        sub_free,
+                        MF_STRING,
+                        CMD_CLEAR_FREE_MOVE,
+                        f"↺ Bỏ tự do tất cả ({free_total})",
+                    )
                 free_title = (
-                    f"🕊 App di chuyển tự do ({len(state.free_move_processes)})"
-                    if state.free_move_processes
-                    else "🕊 App di chuyển tự do"
+                    f"🕊 Di chuyển tự do ({free_total})"
+                    if free_total
+                    else "🕊 Di chuyển tự do"
                 )
                 _attach_sub(hmenu, sub_free, free_title)
 
@@ -700,13 +825,27 @@ class SystemTrayController:
         custom_hicon = False
         loaded_icon = 0
         icon_added = False
+        retry_count = 0
+        max_retries = 20
 
-        def _register_tray_icon() -> None:
-            nonlocal icon_added
-            if self._hwnd:
-                nid.szTip = format_tray_tooltip(self._state)
-                shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
+        def _register_tray_icon() -> bool:
+            nonlocal icon_added, retry_count
+            if not self._hwnd:
+                return False
+            nid.szTip = format_tray_tooltip(self._state)
+            if shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid)):
                 icon_added = True
+                retry_count = 0
+                user32.KillTimer(self._hwnd, TIMER_RETRY_TRAY_ID)
+                return True
+            icon_added = False
+            if retry_count < max_retries:
+                retry_count += 1
+                user32.SetTimer(self._hwnd, TIMER_RETRY_TRAY_ID, 1500, None)
+            else:
+                presets.log_error("Shell_NotifyIconW(NIM_ADD) failed after max retries")
+                user32.KillTimer(self._hwnd, TIMER_RETRY_TRAY_ID)
+            return False
 
         def _update_tray_tooltip() -> None:
             if icon_added and self._hwnd:
@@ -715,37 +854,48 @@ class SystemTrayController:
 
         def _remove_tray_icon() -> None:
             nonlocal icon_added
+            if self._hwnd:
+                user32.KillTimer(self._hwnd, TIMER_RETRY_TRAY_ID)
             if icon_added and self._hwnd:
                 shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
                 icon_added = False
 
         def _wnd_proc(hwnd: int, msg: int, wparam: int, lparam: int) -> int:
-            if msg == WM_TRAYICON:
-                ev = lparam & 0xFFFF
-                if ev == WM_LBUTTONDBLCLK:
-                    self._queue.put("SHOW")
-                elif ev == WM_RBUTTONUP:
-                    self._show_context_menu(hwnd)
-                return 0
-            if msg == WM_TRAY_UPDATE_TIP:
-                _update_tray_tooltip()
-                return 0
-            if wm_taskbar_created and msg == wm_taskbar_created:
-                _register_tray_icon()
-                return 0
-            if msg == WM_DISPLAYCHANGE:
-                self._queue.put("DISPLAY_CHANGE")
-                return 0
-            if msg == WM_SETTINGCHANGE and wparam == SPI_SETWORKAREA:
-                self._queue.put("DISPLAY_CHANGE")
-                return 0
-            if msg == WM_CLOSE:
-                _remove_tray_icon()
-                user32.DestroyWindow(hwnd)
-                return 0
-            if msg == WM_DESTROY:
-                _remove_tray_icon()
-                user32.PostQuitMessage(0)
+            try:
+                if msg == WM_TRAYICON:
+                    ev = lparam & 0xFFFF
+                    if ev == WM_LBUTTONDBLCLK:
+                        self._queue.put("SHOW")
+                    elif ev == WM_RBUTTONUP:
+                        pt = wintypes.POINT()
+                        user32.GetCursorPos(ctypes.byref(pt))
+                        self._queue.put(("OPEN_MENU", (pt.x, pt.y)))
+                    return 0
+                if msg == WM_TRAY_UPDATE_TIP:
+                    _update_tray_tooltip()
+                    return 0
+                if msg == WM_TIMER and wparam == TIMER_RETRY_TRAY_ID:
+                    _register_tray_icon()
+                    return 0
+                if wm_taskbar_created and msg == wm_taskbar_created:
+                    _register_tray_icon()
+                    return 0
+                if msg == WM_DISPLAYCHANGE:
+                    self._queue.put("DISPLAY_CHANGE")
+                    return 0
+                if msg == WM_SETTINGCHANGE and wparam == SPI_SETWORKAREA:
+                    self._queue.put("DISPLAY_CHANGE")
+                    return 0
+                if msg == WM_CLOSE:
+                    _remove_tray_icon()
+                    user32.DestroyWindow(hwnd)
+                    return 0
+                if msg == WM_DESTROY:
+                    _remove_tray_icon()
+                    user32.PostQuitMessage(0)
+                    return 0
+            except Exception as exc:
+                presets.log_error(f"SystemTrayController._wnd_proc(msg={msg})", exc)
                 return 0
             return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
@@ -755,23 +905,31 @@ class SystemTrayController:
         wc.lpfnWndProc = self._wndproc_ref
         wc.hInstance = hinst
         wc.lpszClassName = class_name
-        user32.RegisterClassExW(ctypes.byref(wc))
+        cls_atom = user32.RegisterClassExW(ctypes.byref(wc))
+        if not cls_atom:
+            presets.log_error("SystemTrayController RegisterClassExW failed")
+            self._ready.set()
+            return
 
         hwnd = user32.CreateWindowExW(
             0, class_name, "ZoneLockTrayHost", 0, 0, 0, 0, 0, None, None, hinst, None
         )
         self._hwnd = int(hwnd) if hwnd else None
+        if not self._hwnd:
+            presets.log_error("SystemTrayController CreateWindowExW failed")
+            user32.UnregisterClassW(class_name, hinst)
+            self._ready.set()
+            return
 
-        if self._hwnd:
-            loaded_icon, custom_hicon = self._load_icon()
-            nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
-            nid.hWnd = self._hwnd
-            nid.uID = 1
-            nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
-            nid.uCallbackMessage = WM_TRAYICON
-            nid.hIcon = loaded_icon
-            nid.szTip = format_tray_tooltip(self._state)
-            _register_tray_icon()
+        loaded_icon, custom_hicon = self._load_icon()
+        nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+        nid.hWnd = self._hwnd
+        nid.uID = 1
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
+        nid.uCallbackMessage = WM_TRAYICON
+        nid.hIcon = loaded_icon
+        nid.szTip = format_tray_tooltip(self._state)
+        _register_tray_icon()
 
         self._ready.set()
 
