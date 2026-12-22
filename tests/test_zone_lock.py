@@ -2491,6 +2491,60 @@ class TestStabilityAndBugFixes(unittest.TestCase):
         tc._running = False
         self.assertEqual(events, [("WIN", 1001)])
 
+    def test_persistent_admin_elevation_and_task_scheduler_autostart(self) -> None:
+        xml_text = win32_api._build_autostart_task_xml(
+            exe_path=r"C:\Program Files\ZoneLock\ZoneLock.exe",
+            arguments="--minimized",
+            working_dir=r"C:\Program Files\ZoneLock",
+            run_as_admin=True,
+            user_id=r"PC\Admin",
+        )
+        self.assertIn("<RunLevel>HighestAvailable</RunLevel>", xml_text)
+        self.assertIn("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", xml_text)
+        self.assertIn("<LogonType>InteractiveToken</LogonType>", xml_text)
+        self.assertIn(r"<Command>C:\Program Files\ZoneLock\ZoneLock.exe</Command>", xml_text)
+
+        with mock.patch.object(win32_api, "is_running_as_admin", return_value=True), \
+             mock.patch.object(win32_api, "_is_registry_autostart_enabled", return_value=True), \
+             mock.patch.object(win32_api, "_get_autostart_task_xml", return_value=None), \
+             mock.patch.object(win32_api, "set_autostart_windows", return_value=True) as mock_set:
+            self.assertTrue(win32_api.sync_elevated_autostart_if_needed())
+            mock_set.assert_called_once_with(True, as_admin=True)
+
+        with tempfile.TemporaryDirectory() as td:
+            settings_path = os.path.join(td, "settings.json")
+            with mock.patch.object(presets, "get_settings_file_path", return_value=settings_path), \
+                 mock.patch.object(sys, "argv", ["ZoneLock.exe"]), \
+                 mock.patch.object(win32_api, "enable_dpi_awareness"), \
+                 mock.patch.object(win32_api, "acquire_single_instance_mutex", return_value=123), \
+                 mock.patch.object(win32_api, "release_single_instance_mutex") as mock_rel, \
+                 mock.patch.object(win32_api, "is_running_as_admin", return_value=False), \
+                 mock.patch.object(win32_api, "restart_as_admin", return_value=True) as mock_elev:
+                main_mod.main()
+                mock_rel.assert_called_once_with(123)
+                mock_elev.assert_called_once_with(preserve_minimized=True)
+
+            with mock.patch.object(presets, "get_settings_file_path", return_value=settings_path), \
+                 mock.patch.object(sys, "argv", ["ZoneLock.exe", "--tk"]), \
+                 mock.patch.object(win32_api, "enable_dpi_awareness"), \
+                 mock.patch.object(win32_api, "acquire_single_instance_mutex", return_value=456), \
+                 mock.patch.object(win32_api, "release_single_instance_mutex"), \
+                 mock.patch.object(win32_api, "is_running_as_admin", return_value=False), \
+                 mock.patch.object(win32_api, "restart_as_admin", return_value=False), \
+                 mock.patch.object(main_mod.tk, "Tk") as mock_tk, \
+                 mock.patch.object(main_mod, "ZoneLockApp"):
+                main_mod.main()
+                self.assertFalse(presets.get_prefer_admin())
+                mock_tk.assert_called_once()
+
+            with mock.patch.object(presets, "get_settings_file_path", return_value=settings_path), \
+                 mock.patch.object(sys, "argv", ["ZoneLock.exe", "--install-autostart"]), \
+                 mock.patch.object(win32_api, "is_running_as_admin", return_value=True), \
+                 mock.patch.object(win32_api, "set_autostart_windows", return_value=True) as mock_inst:
+                main_mod.main()
+                mock_inst.assert_called_once_with(True, as_admin=True)
+                self.assertTrue(presets.get_prefer_admin())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

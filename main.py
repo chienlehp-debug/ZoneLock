@@ -180,6 +180,10 @@ class ZoneLockApp:
         self.screen_pattern_var = tk.StringVar()
         self.custom_screen_patterns: Dict[int, Tuple[str, str]] = {}
         self.autostart_var = tk.BooleanVar(value=win32_api.is_autostart_enabled())
+        pref_admin = presets.get_prefer_admin()
+        self.prefer_admin_var = tk.BooleanVar(
+            value=win32_api.is_running_as_admin() if pref_admin is None else pref_admin
+        )
         self.status_var = tk.StringVar(
             value="Click cột 'Khóa' để chia ô hoặc cột 'Tự do' để cho phép app di chuyển tự do."
         )
@@ -346,28 +350,58 @@ class ZoneLockApp:
         finally:
             self._modal_dialog_depth = max(0, self._modal_dialog_depth - 1)
 
-    def _elevate_admin(self) -> None:
+    def _elevate_admin(self, preserve_minimized: bool = False) -> bool:
+        prev_pref = presets.get_prefer_admin()
+        presets.set_prefer_admin(True)
         if self._instance_mutex:
             win32_api.release_single_instance_mutex(self._instance_mutex)
             self._instance_mutex = None
-        if win32_api.restart_as_admin():
+        if win32_api.restart_as_admin(preserve_minimized=preserve_minimized):
             self._quit_app()
-        else:
-            self._instance_mutex = win32_api.acquire_single_instance_mutex()
-            self._show_messagebox(
-                messagebox.showwarning,
-                "Không thể nâng quyền",
-                "Không thể khởi động lại với quyền Administrator.",
-                parent=self.root,
+            return True
+        presets.set_prefer_admin(False if prev_pref is None else prev_pref)
+        self._instance_mutex = win32_api.acquire_single_instance_mutex()
+        self._show_messagebox(
+            messagebox.showwarning,
+            "Không thể nâng quyền",
+            "Không thể khởi động lại với quyền Administrator.",
+            parent=self.root,
+        )
+        return False
+
+    def _toggle_prefer_admin(self) -> None:
+        desired = self.prefer_admin_var.get()
+        presets.set_prefer_admin(desired)
+        if desired:
+            if not win32_api.is_running_as_admin():
+                if not self._elevate_admin():
+                    self.prefer_admin_var.set(False)
+                    presets.set_prefer_admin(False)
+                return
+            if self.autostart_var.get():
+                win32_api.set_autostart_windows(True, as_admin=True)
+            self.status_var.set(
+                "Đã bật tự nâng quyền Administrator (lưu qua các lần khởi động lại)."
             )
+            return
+        if self.autostart_var.get() and win32_api.is_autostart_task_admin():
+            if win32_api.is_running_as_admin():
+                win32_api.set_autostart_windows(True, as_admin=False)
+            else:
+                self.status_var.set(
+                    "Đã tắt tự nâng quyền. Bỏ & bật lại 'Khởi động cùng Windows' với Admin nếu muốn hạ quyền khởi động."
+                )
+                return
+        self.status_var.set("Đã tắt tự nâng quyền Administrator khi mở.")
 
     def _toggle_autostart(self) -> None:
         desired = self.autostart_var.get()
-        if not win32_api.set_autostart_windows(desired):
+        as_admin = win32_api.is_running_as_admin() and self.prefer_admin_var.get()
+        if not win32_api.set_autostart_windows(desired, as_admin=as_admin):
             self.autostart_var.set(win32_api.is_autostart_enabled())
             self._show_messagebox(
                 messagebox.showwarning,
-                "Lỗi Registry",
+                "Lỗi khởi động cùng Windows",
                 "Không thể cập nhật thiết lập khởi động cùng Windows.",
                 parent=self.root,
             )
@@ -4308,6 +4342,17 @@ def _global_excepthook(exc_type, exc_value, exc_tb) -> None:
 
 def main() -> None:
     sys.excepthook = _global_excepthook
+    if "--install-autostart" in sys.argv:
+        if win32_api.is_running_as_admin():
+            win32_api.set_autostart_windows(True, as_admin=True)
+            presets.set_prefer_admin(True)
+        else:
+            win32_api.set_autostart_windows(True, as_admin=False)
+        return
+    if "--uninstall-autostart" in sys.argv:
+        win32_api.set_autostart_windows(False)
+        return
+
     win32_api.enable_dpi_awareness()
     mutex = win32_api.acquire_single_instance_mutex()
     if mutex is None:
@@ -4325,6 +4370,21 @@ def main() -> None:
         )
         root_tmp.destroy()
         return
+
+    no_elevate = "--no-elevate" in sys.argv
+    if win32_api.is_running_as_admin():
+        if presets.get_prefer_admin() is None:
+            presets.set_prefer_admin(True)
+        win32_api.sync_elevated_autostart_if_needed()
+    elif not no_elevate:
+        prefer_admin = presets.get_prefer_admin()
+        if prefer_admin is None or prefer_admin is True:
+            win32_api.release_single_instance_mutex(mutex)
+            if win32_api.restart_as_admin(preserve_minimized=True):
+                return
+            if prefer_admin is None:
+                presets.set_prefer_admin(False)
+            mutex = win32_api.acquire_single_instance_mutex()
 
     start_minimized = "--minimized" in sys.argv
     use_tk = "--tk" in sys.argv
