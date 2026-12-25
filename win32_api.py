@@ -613,7 +613,67 @@ def restart_as_admin(preserve_minimized: bool = False) -> bool:
         workdir = os.path.dirname(script)
 
     res = shell32.ShellExecuteW(None, "runas", exe, params, workdir, 1)
-    return bool(res and int(res) > 32)
+    ok = bool(res and int(res) > 32)
+    return ok
+
+
+def show_topmost_messagebox(
+    title: str,
+    message: str,
+    kind: str = "info",
+) -> bool:
+    """Hiển thị hộp thoại Win32 nổi trên cùng (an toàn khi Tk root đang ẩn trong chế độ WebUI)."""
+    MB_OK = 0x00000000
+    MB_YESNO = 0x00000004
+    MB_ICONWARNING = 0x00000030
+    MB_ICONINFORMATION = 0x00000040
+    MB_ICONQUESTION = 0x00000020
+    MB_TOPMOST = 0x00040000
+    MB_SETFOREGROUND = 0x00010000
+    IDYES = 6
+
+    if kind == "warning":
+        flags = MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND
+    elif kind == "askyesno":
+        flags = MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND
+    else:
+        flags = MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND
+
+    try:
+        user32.MessageBoxW.argtypes = [
+            wintypes.HWND,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.UINT,
+        ]
+        user32.MessageBoxW.restype = ctypes.c_int
+        res = int(user32.MessageBoxW(None, str(message), str(title), flags))
+        if kind == "askyesno":
+            return res == IDYES
+        return True
+    except Exception:
+        return False
+
+
+def broadcast_show_existing_instance() -> bool:
+    """Đánh thức cửa sổ ZoneLock đang chạy sẵn qua Registered Window Message."""
+    try:
+        msg_id = user32.RegisterWindowMessageW("ZoneLock_ShowMainWindow")
+        if not msg_id:
+            return False
+        found = [0]
+
+        def _cb(hwnd: int, _lparam: int) -> bool:
+            cls = get_class_name(hwnd)
+            if cls.startswith("ZoneLockTrayHiddenClass_"):
+                user32.PostMessageW(hwnd, msg_id, 0, 0)
+                found[0] += 1
+            return True
+
+        user32.EnumWindows(EnumWindowsProc(_cb), 0)
+        return found[0] > 0
+    except Exception:
+        return False
 
 
 def _get_autostart_target() -> Tuple[str, str, str]:

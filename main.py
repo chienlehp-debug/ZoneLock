@@ -184,6 +184,7 @@ class ZoneLockApp:
         self.prefer_admin_var = tk.BooleanVar(
             value=win32_api.is_running_as_admin() if pref_admin is None else pref_admin
         )
+        self.ui_theme: str = presets.get_ui_theme()
         self.status_var = tk.StringVar(
             value="Click cột 'Khóa' để chia ô hoặc cột 'Tự do' để cho phép app di chuyển tự do."
         )
@@ -261,6 +262,7 @@ class ZoneLockApp:
         self.root.update_idletasks()
         win32_api.set_dark_titlebar(self.root.winfo_id(), True)
 
+        self.tray.set_theme(self.ui_theme)
         self.tray.start()
         self.refresh_all()
         self._refresh_saved_presets()
@@ -346,9 +348,27 @@ class ZoneLockApp:
             for ov in list(self.shield_overlays.values()):
                 ov.sync_state(alt_down, True)
         try:
+            if self._web_ui is not None:
+                title = str(args[0]) if len(args) > 0 else "ZoneLock"
+                msg = str(args[1]) if len(args) > 1 else ""
+                kind = "info"
+                if fn is messagebox.showwarning:
+                    kind = "warning"
+                elif fn is messagebox.askyesno:
+                    kind = "askyesno"
+                return win32_api.show_topmost_messagebox(title, msg, kind=kind)
             return fn(*args, **kwargs)
         finally:
             self._modal_dialog_depth = max(0, self._modal_dialog_depth - 1)
+
+    def set_ui_theme(self, theme: str) -> str:
+        """Đổi và lưu bền vững giao diện Sáng / Tối ('light' | 'dark')."""
+        norm = "light" if str(theme).strip().lower() == "light" else "dark"
+        self.ui_theme = norm
+        presets.set_ui_theme(norm)
+        if hasattr(self, "tray") and self.tray is not None:
+            self.tray.set_theme(norm)
+        return norm
 
     def _elevate_admin(self, preserve_minimized: bool = False) -> bool:
         prev_pref = presets.get_prefer_admin()
@@ -357,7 +377,10 @@ class ZoneLockApp:
             win32_api.release_single_instance_mutex(self._instance_mutex)
             self._instance_mutex = None
         if win32_api.restart_as_admin(preserve_minimized=preserve_minimized):
-            self._quit_app()
+            if self._web_ui is not None:
+                self.root.after(80, self._quit_app)
+            else:
+                self._quit_app()
             return True
         presets.set_prefer_admin(False if prev_pref is None else prev_pref)
         self._instance_mutex = win32_api.acquire_single_instance_mutex()
@@ -396,6 +419,19 @@ class ZoneLockApp:
 
     def _toggle_autostart(self) -> None:
         desired = self.autostart_var.get()
+        if desired and self.prefer_admin_var.get() and not win32_api.is_running_as_admin():
+            # Không âm thầm hạ cấp Task Scheduler Admin xuống khóa HKCU\Run thường
+            self.autostart_var.set(win32_api.is_autostart_enabled())
+            self.status_var.set(
+                "Cần chạy quyền Admin để bật khởi động cùng Windows ở chế độ Admin."
+            )
+            self._show_messagebox(
+                messagebox.showwarning,
+                "Cần quyền Administrator",
+                "Đang bật 'Luôn chạy quyền Admin'. Hãy bấm 'Chạy Admin' trước khi bật khởi động cùng Windows để giữ quyền Admin sau khi khởi động lại máy.",
+                parent=self.root,
+            )
+            return
         as_admin = win32_api.is_running_as_admin() and self.prefer_admin_var.get()
         if not win32_api.set_autostart_windows(desired, as_admin=as_admin):
             self.autostart_var.set(win32_api.is_autostart_enabled())
@@ -3550,11 +3586,11 @@ class ZoneLockApp:
         else:
             self.status_var.set(f"Đã nạp & khóa Preset '{target_preset.name}'.")
 
-    def delete_selected_preset(self) -> None:
+    def delete_selected_preset(self, skip_confirm: bool = False) -> None:
         name = self.saved_preset_var.get().strip()
         if not name:
             return
-        if self._show_messagebox(
+        if skip_confirm or self._show_messagebox(
             messagebox.askyesno,
             "Xác nhận xóa Preset",
             f"Bạn có chắc muốn xóa Preset '{name}'?",
@@ -4362,6 +4398,8 @@ def main() -> None:
             if mutex is not None:
                 break
     if mutex is None:
+        if win32_api.broadcast_show_existing_instance():
+            return
         root_tmp = tk.Tk()
         root_tmp.withdraw()
         messagebox.showinfo(
@@ -4372,16 +4410,23 @@ def main() -> None:
         return
 
     no_elevate = "--no-elevate" in sys.argv
-    if win32_api.is_running_as_admin():
-        if presets.get_prefer_admin() is None:
+    is_admin = win32_api.is_running_as_admin()
+    prefer_admin_before = presets.get_prefer_admin()
+    presets.log_info(
+        f"Startup: admin={is_admin}, prefer_admin={prefer_admin_before}, theme={presets.get_ui_theme()}, argv={sys.argv}"
+    )
+    if is_admin:
+        if prefer_admin_before is None:
             presets.set_prefer_admin(True)
         win32_api.sync_elevated_autostart_if_needed()
     elif not no_elevate:
-        prefer_admin = presets.get_prefer_admin()
+        prefer_admin = prefer_admin_before
         if prefer_admin is None or prefer_admin is True:
             win32_api.release_single_instance_mutex(mutex)
             if win32_api.restart_as_admin(preserve_minimized=True):
+                presets.log_info("Elevated restart requested via ShellExecuteW(runas).")
                 return
+            presets.log_error("restart_as_admin failed or was cancelled.")
             if prefer_admin is None:
                 presets.set_prefer_admin(False)
             mutex = win32_api.acquire_single_instance_mutex()

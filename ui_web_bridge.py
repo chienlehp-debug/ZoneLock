@@ -29,6 +29,28 @@ class ZoneLockWebBridge:
         self._controller = controller
         self._icon_b64_cache: Dict[str, str] = {}
         self._app_icon_url: str = self._load_app_icon_data_url()
+        self._author_logo_dark_url: str = self._load_asset_data_url(
+            os.path.join("assets", "logo_clv_dark.png"), max_size=144
+        )
+        self._author_logo_light_url: str = self._load_asset_data_url(
+            os.path.join("assets", "logo_clv.png"), max_size=144
+        )
+
+    def _load_asset_data_url(self, rel_path: str, max_size: int = 128) -> str:
+        finder = getattr(self._app, "_find_resource_path", None)
+        src = finder(rel_path) if callable(finder) else None
+        if not src or not os.path.isfile(src):
+            return ""
+        try:
+            if HAS_PIL and Image is not None:
+                im = Image.open(src).convert("RGBA")
+                im.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                im.save(buf, format="PNG")
+                return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+        except Exception:
+            pass
+        return ""
 
     def _load_app_icon_data_url(self) -> str:
         icon_src = getattr(self._app, "icon_png_path", None) or getattr(
@@ -186,6 +208,9 @@ class ZoneLockWebBridge:
             "app_name": APP_NAME,
             "app_version": APP_VERSION,
             "app_icon_url": self._app_icon_url,
+            "author_logo_dark_url": self._author_logo_dark_url,
+            "author_logo_light_url": self._author_logo_light_url,
+            "theme": getattr(app, "ui_theme", presets.get_ui_theme()),
             "is_admin": win32_api.is_running_as_admin(),
             "locked": app.lock_manager.active,
             "locked_slot_count": locked_slot_count,
@@ -215,6 +240,7 @@ class ZoneLockWebBridge:
                 "auto_minimize": app.auto_minimize_var.get(),
                 "auto_hide_panel": app.auto_hide_panel_var.get(),
                 "autostart": app.autostart_var.get(),
+                "prefer_admin": app.prefer_admin_var.get(),
             },
             "can_apply": can_apply,
             "can_edit": can_edit,
@@ -332,9 +358,13 @@ class ZoneLockWebBridge:
 
         return self._call_tk(_do) or {}
 
-    def set_gap(self, val: int) -> Dict[str, Any]:
+    def set_gap(self, val: Any) -> Dict[str, Any]:
         def _do() -> Dict[str, Any]:
-            clamped = max(0, min(32, val))
+            try:
+                num = int(float(val))
+            except (TypeError, ValueError):
+                num = 0
+            clamped = max(0, min(32, num))
             self._app.gap_var.set(f"{clamped}")
             self._app._save_last_session()
             return self.build_state()
@@ -379,11 +409,11 @@ class ZoneLockWebBridge:
 
         return self._call_tk(_do) or {}
 
-    def delete_preset(self, name: str) -> Dict[str, Any]:
+    def delete_preset(self, name: str, skip_confirm: bool = True) -> Dict[str, Any]:
         def _do() -> Dict[str, Any]:
             if name:
                 self._app.saved_preset_var.set(name)
-                self._app.delete_selected_preset()
+                self._app.delete_selected_preset(skip_confirm=skip_confirm)
             return self.build_state()
 
         return self._call_tk(_do) or {}
@@ -416,6 +446,9 @@ class ZoneLockWebBridge:
             elif key == "autostart":
                 app.autostart_var.set(value)
                 app._toggle_autostart()
+            elif key == "prefer_admin":
+                app.prefer_admin_var.set(value)
+                app._toggle_prefer_admin()
             return self.build_state()
 
         return self._call_tk(_do) or {}
@@ -453,13 +486,18 @@ class ZoneLockWebBridge:
         self._call_tk(self._app._open_author_zalo)
         return True
 
-    def set_theme(self, theme: str) -> bool:
-        def _do() -> bool:
-            if theme in ("light", "dark") and hasattr(self._app, "tray") and self._app.tray is not None:
-                self._app.tray.set_theme(theme)
-            return True
+    def set_theme(self, theme: str) -> Dict[str, Any]:
+        def _do() -> Dict[str, Any]:
+            if theme in ("light", "dark"):
+                if hasattr(self._app, "set_ui_theme"):
+                    self._app.set_ui_theme(theme)
+                else:
+                    presets.set_ui_theme(theme)
+                    if hasattr(self._app, "tray") and self._app.tray is not None:
+                        self._app.tray.set_theme(theme)
+            return self.build_state()
 
-        return bool(self._call_tk(_do))
+        return self._call_tk(_do) or {}
 
 
 class WebUIController:
@@ -473,6 +511,10 @@ class WebUIController:
         self._window: Any = None
         self._bridge: Optional[ZoneLockWebBridge] = None
         self._closing = False
+        self._in_api_call = threading.local()
+        self._push_lock = threading.Lock()
+        self._push_pending_payload: Optional[str] = None
+        self._push_worker_running = False
 
     def run_on_tk(self, fn: Callable[[], _T], timeout: float = 5.0) -> Optional[_T]:
         root = self._tk_root
@@ -482,12 +524,14 @@ class WebUIController:
         holder: Dict[str, Any] = {}
 
         def _exec() -> None:
+            self._in_api_call.active = True
             try:
                 holder["val"] = fn()
             except Exception as exc:
                 presets.log_error("WebUIController.run_on_tk", exc)
                 holder["err"] = exc
             finally:
+                self._in_api_call.active = False
                 done.set()
 
         try:
@@ -498,16 +542,47 @@ class WebUIController:
             return None
         return holder.get("val")
 
-    def push_state(self) -> None:
+    def _drain_push_worker(self) -> None:
+        while not self._closing:
+            with self._push_lock:
+                payload = self._push_pending_payload
+                self._push_pending_payload = None
+                if payload is None:
+                    self._push_worker_running = False
+                    return
+            win = self._window
+            if win is None or self._closing:
+                with self._push_lock:
+                    self._push_worker_running = False
+                return
+            try:
+                win.evaluate_js(
+                    f"window.__zlApplyState && window.__zlApplyState({payload});"
+                )
+            except Exception:
+                pass
+
+    def push_state(self, force: bool = False) -> None:
         win = self._window
         bridge = self._bridge
         if win is None or bridge is None or self._closing:
             return
+        # Các lời gọi js_api đã trả về state mới trực tiếp cho JS -> bỏ qua đẩy lặp
+        if not force and getattr(self._in_api_call, "active", False):
+            return
         try:
             payload = json.dumps(bridge.build_state(), ensure_ascii=False)
-            win.evaluate_js(f"window.__zlApplyState && window.__zlApplyState({payload});")
         except Exception:
-            pass
+            return
+        with self._push_lock:
+            self._push_pending_payload = payload
+            if not self._push_worker_running:
+                self._push_worker_running = True
+                threading.Thread(
+                    target=self._drain_push_worker,
+                    name="ZoneLockWebPush",
+                    daemon=True,
+                ).start()
 
     def show_window(self) -> None:
         win = self._window
@@ -518,7 +593,7 @@ class WebUIController:
             win.restore()
         except Exception:
             pass
-        self.push_state()
+        self.push_state(force=True)
 
     def hide_window(self) -> None:
         win = self._window
@@ -531,6 +606,8 @@ class WebUIController:
 
     def destroy_window(self) -> None:
         self._closing = True
+        with self._push_lock:
+            self._push_pending_payload = None
         win = self._window
         if win is None:
             return
@@ -557,15 +634,19 @@ class WebUIController:
         if not ready.wait(timeout=10.0) or self._app is None:
             raise RuntimeError("Không thể khởi tạo luồng Tkinter nền cho ZoneLock.")
 
+        initial_theme = presets.get_ui_theme()
+        bg_hex = "#14161B" if initial_theme == "dark" else "#F2F4F8"
+
         self._bridge = ZoneLockWebBridge(self._app, self)
         win = webview.create_window(
             title=f"{APP_NAME} v{APP_VERSION}",
             url=self.html_path,
-            width=1120,
-            height=678,
-            min_size=(960, 600),
+            width=1140,
+            height=720,
+            min_size=(960, 640),
             frameless=True,
             transparent=True,
+            background_color=bg_hex,
             easy_drag=False,
             hidden=self.start_minimized,
             js_api=self._bridge,
@@ -573,12 +654,23 @@ class WebUIController:
         if win is None:
             raise RuntimeError("Không thể tạo cửa sổ pywebview.")
 
+        def _on_loaded() -> None:
+            try:
+                cur_theme = presets.get_ui_theme()
+                win.evaluate_js(
+                    f"document.body && document.body.setAttribute('data-theme', '{cur_theme}');"
+                )
+            except Exception:
+                pass
+            self.push_state(force=True)
+
         def _on_closing() -> bool:
             if self._closing:
                 return True
             self.hide_window()
             return False
 
+        win.events.loaded += _on_loaded
         win.events.closing += _on_closing
         self._window = win
         webview.start(gui="edgechromium")

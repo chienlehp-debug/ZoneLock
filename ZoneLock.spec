@@ -72,6 +72,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    uac_admin=True,
     icon=['app.ico'] if os.path.exists('app.ico') else None,
 )
 coll = COLLECT(

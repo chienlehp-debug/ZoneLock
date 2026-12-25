@@ -2545,6 +2545,126 @@ class TestStabilityAndBugFixes(unittest.TestCase):
                 mock_inst.assert_called_once_with(True, as_admin=True)
                 self.assertTrue(presets.get_prefer_admin())
 
+    def test_theme_persistence_and_webui_bridge_and_autostart_guard(self) -> None:
+        from ui_web_bridge import ZoneLockWebBridge
+
+        with tempfile.TemporaryDirectory() as td:
+            settings_path = os.path.join(td, "settings.json")
+            with mock.patch.object(presets, "get_settings_file_path", return_value=settings_path):
+                # Default when missing is dark
+                self.assertEqual(presets.get_ui_theme(), "dark")
+                self.assertTrue(presets.set_ui_theme("light"))
+                self.assertEqual(presets.get_ui_theme(), "light")
+                self.assertTrue(presets.set_ui_theme("dark"))
+                self.assertEqual(presets.get_ui_theme(), "dark")
+                # Invalid value falls back safely
+                with open(settings_path, "w", encoding="utf-8-sig") as f:
+                    f.write('{"theme": "invalid", "prefer_admin": true}')
+                self.assertEqual(presets.get_ui_theme(), "dark")
+                self.assertTrue(presets.get_prefer_admin())
+
+                # Verify WebUI bridge persists theme & exposes prefer_admin
+                root = tk.Tk()
+                root.withdraw()
+                try:
+                    app = mock.MagicMock()
+                    app.ui_theme = "dark"
+                    app.search_var = tk.StringVar(root, value="")
+                    app.status_var = tk.StringVar(root, value="Sẵn sàng")
+                    app.monitor_var = tk.StringVar(root, value="Màn 1")
+                    app.preset_var = tk.StringVar(root, value="")
+                    app.gap_var = tk.StringVar(root, value="0")
+                    app.screen_target_var = tk.StringVar(root, value="Màn 1")
+                    app.screen_orient_var = tk.StringVar(root, value="Theo Hàng")
+                    app.screen_pattern_var = tk.StringVar(root, value="")
+                    app.saved_preset_var = tk.StringVar(root, value="")
+                    app.layout_frozen_var = tk.BooleanVar(root, value=False)
+                    app.auto_add_var = tk.BooleanVar(root, value=True)
+                    app.show_floating_pill_var = tk.BooleanVar(root, value=False)
+                    app.auto_minimize_var = tk.BooleanVar(root, value=True)
+                    app.auto_hide_panel_var = tk.BooleanVar(root, value=True)
+                    app.autostart_var = tk.BooleanVar(root, value=False)
+                    app.prefer_admin_var = tk.BooleanVar(root, value=True)
+                    app.selected_hwnds = []
+                    app.all_windows = []
+                    app.window_map = {}
+                    app.free_move_hwnds = set()
+                    app.free_move_processes = set()
+                    app.table_filter_mode = "all"
+                    app.hwnd_monitor_map = {}
+                    app.monitors = []
+                    app.saved_presets = []
+                    app.shielded_monitors = set()
+                    app._active_span_mode = False
+                    app._is_span_mode.return_value = False
+                    app._is_multi_monitor_mode.return_value = False
+                    app.lock_manager.active = False
+                    app.lock_manager.slots = {}
+                    app.lock_manager.get_locked_hwnds.return_value = set()
+                    app.monitor_combo = {"values": ["Màn 1"]}
+                    app.preset_combo = {"values": []}
+                    app.screen_target_combo = {"values": ["Màn 1"]}
+
+                    def _set_theme(t: str) -> str:
+                        app.ui_theme = t
+                        presets.set_ui_theme(t)
+                        app.tray.set_theme(t)
+                        return t
+
+                    app.set_ui_theme.side_effect = _set_theme
+
+                    ctrl = mock.MagicMock()
+                    ctrl.run_on_tk.side_effect = lambda fn, timeout=5.0: fn()
+                    bridge = ZoneLockWebBridge(app, ctrl)
+
+                    st = bridge.get_state()
+                    self.assertEqual(st["theme"], "dark")
+                    self.assertTrue(st["options"]["prefer_admin"])
+
+                    st2 = bridge.set_theme("light")
+                    self.assertEqual(st2["theme"], "light")
+                    self.assertEqual(presets.get_ui_theme(), "light")
+                    app.tray.set_theme.assert_called_with("light")
+
+                    st3 = bridge.set_gap("not-a-number")
+                    self.assertEqual(st3["gap"], "0")
+                    st4 = bridge.set_gap(99)
+                    self.assertEqual(st4["gap"], "32")
+
+                    # Autostart guard: refuse to silently downgrade when prefer_admin=True & not admin
+                    real_app = main_mod.ZoneLockApp.__new__(main_mod.ZoneLockApp)
+                    real_app.root = root
+                    real_app.autostart_var = tk.BooleanVar(root, value=True)
+                    real_app.prefer_admin_var = tk.BooleanVar(root, value=True)
+                    real_app.status_var = tk.StringVar(root, value="")
+                    real_app._show_messagebox = mock.MagicMock()
+                    with mock.patch.object(win32_api, "is_running_as_admin", return_value=False), \
+                         mock.patch.object(win32_api, "is_autostart_enabled", return_value=False), \
+                         mock.patch.object(win32_api, "set_autostart_windows") as mock_auto:
+                        real_app._toggle_autostart()
+                        mock_auto.assert_not_called()
+                        self.assertFalse(real_app.autostart_var.get())
+                        real_app._show_messagebox.assert_called_once()
+                finally:
+                    root.destroy()
+
+        html_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "web_ui",
+            "index.html",
+        )
+        with open(html_path, "r", encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn('data-opt="prefer_admin"', html)
+        self.assertIn('id="delPresetModal"', html)
+        self.assertIn("--free-card-bg: #F59E0B", html)
+        self.assertIn("--lock-card-bg: #B91C2E", html)
+        # Ensure pywebviewready does NOT overwrite saved theme before get_state
+        ready_idx = html.index('addEventListener("pywebviewready"')
+        ready_block = html[ready_idx : ready_idx + 120]
+        self.assertIn("get_state", ready_block)
+        self.assertNotIn("set_theme", ready_block)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

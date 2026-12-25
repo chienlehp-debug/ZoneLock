@@ -417,6 +417,21 @@ def set_prefer_admin(enabled: bool) -> bool:
     return save_app_settings({"prefer_admin": enabled})
 
 
+def get_ui_theme() -> str:
+    """Trả về giao diện đã lưu ('light' hoặc 'dark'); mặc định 'dark'."""
+    data = load_app_settings()
+    val = str(data.get("theme", "")).strip().lower()
+    if val in ("light", "dark"):
+        return val
+    return "dark"
+
+
+def set_ui_theme(theme: str) -> bool:
+    """Lưu lựa chọn giao diện Sáng / Tối bền vững vào settings.json."""
+    norm = "light" if str(theme).strip().lower() == "light" else "dark"
+    return save_app_settings({"theme": norm})
+
+
 def save_last_session(payload: Dict[str, Any]) -> bool:
     """Lưu trạng thái màn hình, bố cục, khiên và danh sách app của phiên cuối."""
     return _atomic_write_json(get_last_session_file_path(), payload)

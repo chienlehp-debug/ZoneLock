@@ -500,12 +500,26 @@ def build_main_ui(app) -> None:
 
     tk.Frame(sb_inner, bg=t["border"], height=1).pack(fill=tk.X, pady=(14, 10))
 
-    # Liên kết tác giả tối giản (1 dòng sạch)
-    author_row = tk.Frame(sb_inner, bg=t["bg_surface"], cursor="hand2")
-    author_row.pack(fill=tk.X)
+    # Box Logo tác giả CLV (đồng bộ kiểu CNC LAN Transfer)
+    author_box = tk.Frame(
+        sb_inner,
+        bg=t["bg_surface"],
+        highlightbackground=t.get("danger_border", "#8F2330"),
+        highlightthickness=1,
+        padx=12,
+        pady=7,
+        cursor="hand2",
+    )
+    author_box.pack(fill=tk.X)
+
+    author_inner = tk.Frame(author_box, bg=t["bg_surface"], cursor="hand2")
+    author_inner.pack(anchor=tk.CENTER)
 
     app.logo_clv_photo = None
-    logo_path = app._find_resource_path(os.path.join("assets", "logo_clv.png"))
+    logo_path = app._find_resource_path(os.path.join("assets", "logo_clv_dark.png"))
+    if not logo_path or not os.path.exists(logo_path):
+        logo_path = app._find_resource_path(os.path.join("assets", "logo_clv.png"))
+    lbl_logo = None
     if (
         HAS_PIL
         and Image is not None
@@ -514,42 +528,49 @@ def build_main_ui(app) -> None:
         and os.path.exists(logo_path)
     ):
         try:
-            img = Image.open(logo_path).resize((20, 20), Image.Resampling.LANCZOS)
+            img = Image.open(logo_path).convert("RGBA")
+            img.thumbnail((54, 54), Image.Resampling.LANCZOS)
             app.logo_clv_photo = ImageTk.PhotoImage(img)
             lbl_logo = tk.Label(
-                author_row,
+                author_inner,
                 image=app.logo_clv_photo,
                 bg=t["bg_surface"],
                 cursor="hand2",
             )
-            lbl_logo.pack(side=tk.LEFT, padx=(0, 7))
-            lbl_logo.bind("<Button-1>", lambda _e: app._open_author_zalo())
+            lbl_logo.pack(side=tk.LEFT, padx=(0, 10))
         except Exception:
             pass
 
+    author_text = tk.Frame(author_inner, bg=t["bg_surface"], cursor="hand2")
+    author_text.pack(side=tk.LEFT)
+
     lbl_author = tk.Label(
-        author_row,
-        text="CLV  ·  Zalo 0394 096 677",
+        author_text,
+        text="Tạo bởi CLV",
         bg=t["bg_surface"],
-        fg=t["text_muted"],
-        font=("Segoe UI", 8),
+        fg="#F87171",
+        font=("Segoe UI", 9, "bold"),
         cursor="hand2",
+        anchor=tk.W,
     )
-    lbl_author.pack(side=tk.LEFT)
+    lbl_author.pack(anchor=tk.W)
 
-    ext_lbl = tk.Label(author_row, bg=t["bg_surface"], cursor="hand2")
-    ext_img = get_icon(author_row, "external", t["text_muted"], size=12)
-    if ext_img is not None:
-        ext_lbl._zl_icon_ref = ext_img  # type: ignore[attr-defined]
-        ext_lbl.configure(image=ext_img)
-    else:
-        ext_lbl.configure(text="↗", fg=t["text_muted"], font=("Segoe UI", 9))
-    ext_lbl.pack(side=tk.RIGHT)
+    lbl_zalo = tk.Label(
+        author_text,
+        text="0394096677",
+        bg=t["bg_surface"],
+        fg=t["text_secondary"],
+        font=("Consolas", 9),
+        cursor="hand2",
+        anchor=tk.W,
+    )
+    lbl_zalo.pack(anchor=tk.W)
 
-    for w in (author_row, lbl_author, ext_lbl):
+    bind_widgets = [author_box, author_inner, author_text, lbl_author, lbl_zalo]
+    if lbl_logo is not None:
+        bind_widgets.append(lbl_logo)
+    for w in bind_widgets:
         w.bind("<Button-1>", lambda _e: app._open_author_zalo())
-        w.bind("<Enter>", lambda _e: lbl_author.configure(fg=t["text_primary"]))
-        w.bind("<Leave>", lambda _e: lbl_author.configure(fg=t["text_muted"]))
 
     # --- CỘT TRÁI: UNDERLINE TABS + BẢNG MỞ THOÁNG ---
     left_col = tk.Frame(body, bg=t["bg_root"], padx=22, pady=12)

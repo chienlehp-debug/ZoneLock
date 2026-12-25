@@ -821,6 +821,7 @@ class SystemTrayController:
         hinst = kernel32.GetModuleHandleW(None)
         class_name = f"ZoneLockTrayHiddenClass_{os.getpid()}"
         wm_taskbar_created = user32.RegisterWindowMessageW("TaskbarCreated")
+        wm_show_main = user32.RegisterWindowMessageW("ZoneLock_ShowMainWindow")
         nid = NOTIFYICONDATAW()
         custom_hicon = False
         loaded_icon = 0
@@ -879,6 +880,9 @@ class SystemTrayController:
                     return 0
                 if wm_taskbar_created and msg == wm_taskbar_created:
                     _register_tray_icon()
+                    return 0
+                if wm_show_main and msg == wm_show_main:
+                    self._queue.put("SHOW")
                     return 0
                 if msg == WM_DISPLAYCHANGE:
                     self._queue.put("DISPLAY_CHANGE")
