@@ -213,6 +213,8 @@ class ZoneLockApp:
         self._shield_poll_job: Optional[str] = None
         self._save_session_job: Optional[str] = None
         self._display_change_job: Optional[str] = None
+        self._boot_restore_job: Optional[str] = None
+        self._pending_boot_data: Optional[Dict[str, Any]] = None
         self._main_outside_since: Optional[float] = None
         self._main_hover_grace_until: float = 0.0
         self._exiting: bool = False
@@ -924,6 +926,8 @@ class ZoneLockApp:
     def _on_auto_add_checkbox_toggled(self) -> None:
         new_val = self.auto_add_var.get()
         self.lock_manager.auto_add_enabled = new_val
+        if not new_val:
+            self._cancel_boot_restore()
         if self.pill is not None:
             try:
                 self.pill.auto_add_btn.config(
@@ -2347,7 +2351,8 @@ class ZoneLockApp:
             self.status_var.set(
                 f"Đã đóng {slot.process_name}: các ô còn lại đã tự lấp đầy."
             )
-            self._debounced_save_last_session()
+            if any(t is not None for t in self.current_monitor_trees.values()):
+                self._debounced_save_last_session()
 
     def _on_slot_maximized(self, slot: LockedSlot) -> None:
         shield_ov = self.shield_overlays.pop(slot.slot_index, None)
@@ -2900,6 +2905,7 @@ class ZoneLockApp:
             )
 
     def apply_tiling(self, lock: bool = True) -> None:
+        self._cancel_boot_restore()
         # Lọc sạch mọi cửa sổ thuộc diện Di chuyển tự do trước khi chia
         self.selected_hwnds = [
             h
@@ -2941,6 +2947,8 @@ class ZoneLockApp:
         )
 
     def unlock_all(self, silent: bool = False) -> None:
+        if not silent:
+            self._cancel_boot_restore()
         was_active = self.lock_manager.active
         if not silent and was_active and self.current_monitor_trees and self.lock_manager.slots:
             self._remember_unlocked_custom_layout(
@@ -3795,6 +3803,8 @@ class ZoneLockApp:
             return
 
         locked_flag = self.lock_manager.active if was_locked is None else was_locked
+        if not locked_flag and getattr(self, "_pending_boot_data", None) is not None and was_locked is None:
+            locked_flag = True
 
         if self._is_span_mode():
             mon_mode = "span"
@@ -3836,7 +3846,9 @@ class ZoneLockApp:
             slots_payload = self._serialize_slots_for_session(
                 explicit_slots, s_mon_map, sh_set, valid_mids
             )
-        elif self.lock_manager.active and self.current_monitor_trees:
+        elif self.lock_manager.active and any(
+            t is not None for t in self.current_monitor_trees.values()
+        ):
             trees_payload = {
                 self._get_monitor_device_for_id(mid): presets.serialize_tree(t)
                 for mid, t in self.current_monitor_trees.items()
@@ -4025,10 +4037,24 @@ class ZoneLockApp:
             self._last_session_trees_cache = saved_trees_raw
             self._last_session_slots_cache = saved_slots_raw
 
+            # Loại bỏ các cửa sổ thuộc danh sách Di chuyển tự do ngay từ bước khôi phục
+            open_visible = [
+                w
+                for w in self.all_windows
+                if not w.is_minimized
+                and not self._is_window_free_move(w.hwnd, w.process_name)
+            ]
+
             if not saved_trees_raw and not saved_slots_raw:
-                self._update_controls()
-                self.render_tree()
-                return
+                if not (bool(data.get("was_locked", False)) and self.auto_add_var.get()):
+                    self._update_controls()
+                    self.render_tree()
+                    return
+                if not open_visible:
+                    self._update_controls()
+                    self.render_tree()
+                    self._schedule_boot_restore(data)
+                    return
 
             all_saved_devs = list(saved_trees_raw.keys()) + [
                 str(s.get("monitor_device", ""))
@@ -4054,16 +4080,11 @@ class ZoneLockApp:
                 if trees_list
             }
 
-            # Loại bỏ các cửa sổ thuộc danh sách Di chuyển tự do ngay từ bước khôi phục
-            open_visible = [
-                w
-                for w in self.all_windows
-                if not w.is_minimized
-                and not self._is_window_free_move(w.hwnd, w.process_name)
-            ]
             if not open_visible:
                 self._update_controls()
                 self.render_tree()
+                if bool(data.get("was_locked", False)) and self.auto_add_var.get():
+                    self._schedule_boot_restore(data)
                 return
 
             used_hwnds: Set[int] = set()
@@ -4190,6 +4211,8 @@ class ZoneLockApp:
             if not slot_to_win:
                 self._update_controls()
                 self.render_tree()
+                if bool(data.get("was_locked", False)) and self.auto_add_var.get():
+                    self._schedule_boot_restore(data)
                 return
 
             self.selected_hwnds = []
@@ -4335,10 +4358,69 @@ class ZoneLockApp:
         if self.lock_manager.active and self.auto_hide_panel_var.get():
             self._schedule_main_hover()
 
+    def _cancel_boot_restore(self) -> None:
+        self._pending_boot_data = None
+        job = getattr(self, "_boot_restore_job", None)
+        if job:
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
+            self._boot_restore_job = None
+
+    def _schedule_boot_restore(self, data: Dict[str, Any]) -> None:
+        self._cancel_boot_restore()
+        self._pending_boot_data = copy.deepcopy(data)
+        self.status_var.set("Chờ phần mềm mở để tự chia & khóa...")
+        try:
+            self._boot_restore_job = self.root.after(1500, self._poll_boot_restore)
+        except Exception:
+            self._boot_restore_job = None
+
+    def _poll_boot_restore(self) -> None:
+        self._boot_restore_job = None
+        data = self._pending_boot_data
+        if (
+            data is None
+            or self._exiting
+            or self.lock_manager.active
+            or not self.auto_add_var.get()
+        ):
+            self._pending_boot_data = None
+            return
+        try:
+            my_pid = os.getpid()
+            live = win32_api.scan_open_windows(exclude_pid=my_pid)
+            open_visible = [
+                w
+                for w in live
+                if not w.is_minimized
+                and not self._is_window_free_move(w.hwnd, w.process_name)
+            ]
+            if open_visible:
+                self.all_windows = live
+                self.window_map = {w.hwnd: w for w in live}
+                self._pending_boot_data = None
+                presets.log_info(
+                    f"Boot restore triggered with {len(open_visible)} open windows."
+                )
+                self._restore_last_session_on_startup()
+                self._sync_tray_state()
+                return
+        except Exception as exc:
+            presets.log_error("_poll_boot_restore", exc)
+        if not self._exiting and self._pending_boot_data is not None:
+            try:
+                self._boot_restore_job = self.root.after(1500, self._poll_boot_restore)
+            except Exception:
+                self._boot_restore_job = None
+
     def _quit_app(self) -> None:
         if self._exiting:
             return
-        self._save_last_session(was_locked=self.lock_manager.active)
+        was_boot_waiting = self._pending_boot_data is not None
+        self._save_last_session(was_locked=self.lock_manager.active or was_boot_waiting)
+        self._cancel_boot_restore()
         self._exiting = True
         self._cancel_main_hover()
         self._stop_shield_poll()

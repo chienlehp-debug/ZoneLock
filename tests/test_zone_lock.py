@@ -2665,6 +2665,101 @@ class TestStabilityAndBugFixes(unittest.TestCase):
         self.assertIn("get_state", ready_block)
         self.assertNotIn("set_theme", ready_block)
 
+    def test_boot_restore_watcher_and_empty_tree_save_guard(self) -> None:
+        self.assertIn("OperationStatusWindow", win32_api.IGNORED_CLASSES)
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            mon1 = win32_api.MonitorInfo(
+                hmonitor=1,
+                index=1,
+                device_name=r"\\.\DISPLAY1",
+                full_rect=win32_api.Rect(0, 0, 1920, 1080),
+                work_area=win32_api.Rect(0, 0, 1920, 1040),
+                is_primary=True,
+                dpi_percent=100,
+            )
+            with tempfile.TemporaryDirectory() as td:
+                sess_path = os.path.join(td, "last_session.json")
+                with mock.patch.object(presets, "get_last_session_file_path", return_value=sess_path), \
+                     mock.patch.object(win32_api, "enumerate_monitors", return_value=[mon1]), \
+                     mock.patch.object(win32_api, "scan_open_windows", return_value=[]):
+                    app = main_mod.ZoneLockApp(root, start_minimized=True)
+                    # Seed valid cached session
+                    valid_tree = {r"\\.\DISPLAY1": {"type": "leaf", "slot_index": 0}}
+                    valid_slots = [{"slot_index": 0, "monitor_device": r"\\.\DISPLAY1", "process_name": "app.exe", "exe_path": "", "title": "App", "shielded": False}]
+                    app._last_session_trees_cache = valid_tree
+                    app._last_session_slots_cache = valid_slots
+                    app.lock_manager.active = True
+                    app.current_monitor_trees = {1: None}  # all closed during shutdown
+                    app._save_last_session()
+                    saved = presets.load_last_session()
+                    self.assertIsNotNone(saved)
+                    assert saved is not None
+                    self.assertEqual(saved["monitor_trees"], valid_tree)
+                    self.assertEqual(saved["slots"], valid_slots)
+
+                    # Boot with empty windows, was_locked=True, auto_add=True -> arms watcher
+                    app.lock_manager.active = False
+                    app.all_windows = []
+                    app.window_map = {}
+                    app.auto_add_var.set(True)
+                    empty_boot_data = {
+                        "version": "3.1",
+                        "monitor_mode": r"\\.\DISPLAY1",
+                        "gap": 0,
+                        "auto_minimize": True,
+                        "auto_add": True,
+                        "auto_hide_panel": False,
+                        "layout_frozen": False,
+                        "show_floating_pill": False,
+                        "free_move_processes": [],
+                        "free_move_windows": [],
+                        "custom_screen_patterns": {},
+                        "shielded_monitor_devices": [],
+                        "was_locked": True,
+                        "monitor_trees": {},
+                        "slots": [],
+                    }
+                    presets.save_last_session(empty_boot_data)
+                    app._restore_last_session_on_startup()
+                    self.assertIsNotNone(app._pending_boot_data)
+                    self.assertIsNotNone(app._boot_restore_job)
+
+                    # Once an app opens, _poll_boot_restore restores & locks it instead of looping
+                    w1 = win32_api.WindowInfo(
+                        hwnd=501,
+                        pid=5010,
+                        process_name="msedge.exe",
+                        exe_path=r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                        title="Edge",
+                        class_name="Chrome_WidgetWin_1",
+                        is_minimized=False,
+                    )
+                    with mock.patch.object(win32_api, "scan_open_windows", return_value=[w1]), \
+                         mock.patch.object(app, "_apply_trees_and_lock") as mock_apply:
+                        app._poll_boot_restore()
+                        self.assertIsNone(app._pending_boot_data)
+                        mock_apply.assert_called_once()
+                        kwargs = mock_apply.call_args.kwargs
+                        self.assertTrue(kwargs["lock"])
+                        self.assertEqual(len(kwargs["slots"]), 1)
+                        self.assertEqual(kwargs["slots"][0].hwnd, 501)
+
+                    # Cancelling via unlock_all clears pending boot watcher
+                    app._schedule_boot_restore(empty_boot_data)
+                    self.assertIsNotNone(app._pending_boot_data)
+                    app.unlock_all()
+                    self.assertIsNone(app._pending_boot_data)
+                    self.assertIsNone(app._boot_restore_job)
+                    app._quit_app()
+        finally:
+            try:
+                root.destroy()
+            except Exception:
+                pass
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -134,6 +134,7 @@ IGNORED_CLASSES = {
     "NotifyIconOverflowWindow",
     "TopLevelWindowForOverflowXamlIsland",
     "Windows.UI.Input.InputSite.WindowClass",
+    "OperationStatusWindow",
 }
 
 
